@@ -65,10 +65,13 @@ func lookup(name string, system bool) (*Account, error) {
 // env is a login environment for the account: its own home, name and shell,
 // the usual PATH, and a terminal that knows colours.
 func (a *Account) env() []string {
-	path := "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-	if _, err := os.Stat("/opt/homebrew/bin"); err == nil {
-		path = "/opt/homebrew/bin:/opt/homebrew/sbin:" + path
+	var dirs []string
+	for _, d := range []string{"/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"} {
+		if a.ownsOrRoot(d) {
+			dirs = append(dirs, d)
+		}
 	}
+	path := strings.Join(dirs, ":")
 	lang := os.Getenv("LANG")
 	if lang == "" {
 		lang = "en_US.UTF-8"
@@ -77,6 +80,17 @@ func (a *Account) env() []string {
 		"HOME=" + a.Home, "USER=" + a.Name, "LOGNAME=" + a.Name, "SHELL=" + a.Shell,
 		"PATH=" + path, "TERM=xterm-256color", "COLORTERM=truecolor", "LANG=" + lang,
 	}
+}
+
+// ownsOrRoot: dir is a folder only root or the account may change, so a
+// program found there is one of theirs.
+func (a *Account) ownsOrRoot(dir string) bool {
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && (st.Uid == 0 || st.Uid == a.UID) && info.Mode().Perm()&0o022 == 0
 }
 
 // sysProcAttr switches to the account when the bridge may; group: the command

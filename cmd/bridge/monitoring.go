@@ -49,11 +49,16 @@ func newMonitoring(live *config.Live) *monitoring {
 	live.OnChange(func(old, next config.Config) {
 		for _, f := range []config.Feature{config.FeatureInventory, config.FeatureInventoryPersonal} {
 			if old.Effective(f) != next.Effective(f) {
-				select {
-				case m.recheck <- struct{}{}:
-				default:
+				if !next.Effective(f) {
+					m.invMu.Lock()
+					m.inv, m.invHash = nil, ""
+					m.invMu.Unlock()
 				}
+				m.collectAgain()
 			}
+		}
+		if !next.Effective(config.FeatureMetrics) {
+			m.buffer.Clear()
 		}
 	})
 	apisocket.OnConnect(m.connected)
@@ -97,12 +102,24 @@ func (m *monitoring) inventoryLoop(ctx context.Context) {
 	}
 }
 
+func (m *monitoring) collectAgain() {
+	select {
+	case m.recheck <- struct{}{}:
+	default:
+	}
+}
+
 // sendInventory sends the inventory when ViaVeritas doesn't have this one yet.
 func (m *monitoring) sendInventory() {
 	m.invMu.Lock()
 	inv, hash, sent := m.inv, m.invHash, m.sentHash
 	m.invMu.Unlock()
-	if inv == nil || hash == sent || !m.live.Get().Effective(config.FeatureInventory) {
+	cfg := m.live.Get()
+	if inv == nil || hash == sent || !cfg.Effective(config.FeatureInventory) {
+		return
+	}
+	if inv.Personal != nil && !cfg.Effective(config.FeatureInventoryPersonal) {
+		m.collectAgain()
 		return
 	}
 	if err := apisocket.Emit("inventory", map[string]any{"hash": hash, "inventory": inv}); err != nil {
@@ -145,6 +162,10 @@ func (m *monitoring) metricsLoop(ctx context.Context) {
 // A batch over the socket's limit goes in halves; a sample too large alone is dropped.
 func (m *monitoring) flush() {
 	for m.buffer.Len() > 0 {
+		if !m.live.Get().Effective(config.FeatureMetrics) {
+			m.buffer.Clear()
+			return
+		}
 		batch := m.buffer.Take()
 		for len(batch) > 0 {
 			n := len(batch)

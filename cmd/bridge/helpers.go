@@ -63,6 +63,18 @@ func restartOrStartService(restartedMsg string) {
 	}
 }
 
+// stopService stops the bridge's service when it runs.
+func stopService() error {
+	if serviceState() != "running" {
+		return nil
+	}
+	s, err := service.New(&program{}, svcConfig)
+	if err != nil {
+		return err
+	}
+	return platform.Current().StopService(s, svcConfig.Name)
+}
+
 // reinstallService replaces an existing service registration. On Windows a
 // plain Uninstall+Install races: the SCM only *marks* a service for deletion
 // (removed once stopped and all handles close), so the next Install fails with

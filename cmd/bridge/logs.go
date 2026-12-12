@@ -46,7 +46,7 @@ func runLogs(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	_, _ = os.Stdout.Write(utils.TailLines(data, lines))
+	_, _ = os.Stdout.WriteString(utils.Printable(string(utils.TailLines(data, lines)), true))
 	offset := int64(len(data))
 	if !follow {
 		return nil
@@ -82,7 +82,7 @@ func runLogs(cmd *cobra.Command, _ []string) error {
 		for {
 			n, rerr := f.Read(buf)
 			if n > 0 {
-				_, _ = os.Stdout.Write(buf[:n])
+				_, _ = os.Stdout.WriteString(utils.Printable(string(buf[:n]), true))
 				offset += int64(n)
 			}
 			if rerr != nil {

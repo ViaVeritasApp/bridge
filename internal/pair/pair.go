@@ -122,7 +122,7 @@ func Claim(apiBaseURL, code, baseURL string) (config.Config, error) {
 	// completed — skip silently; the heartbeat path retries.
 	if parsed.TLSCertPEM != nil && parsed.TLSKeyPEM != nil && parsed.TLSFingerprint != nil &&
 		*parsed.TLSCertPEM != "" && *parsed.TLSKeyPEM != "" && *parsed.TLSFingerprint != "" {
-		if err := os.MkdirAll(config.Dir(), 0o700); err != nil {
+		if err := config.EnsureDir(); err != nil {
 			logx.Warn("pair", "could not create config dir for TLS store: %v", err)
 		} else if _, err := tlsx.Store(config.Dir(), *parsed.TLSCertPEM, *parsed.TLSKeyPEM, *parsed.TLSFingerprint); err != nil {
 			logx.Warn("pair", "could not store TLS cert at claim time: %v (renewal cron will retry)", err)

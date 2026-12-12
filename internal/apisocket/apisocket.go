@@ -212,6 +212,9 @@ type conn struct {
 	acksMu  sync.Mutex
 	acks    map[string]chan json.RawMessage
 	nextAck uint64
+
+	// The pairing it signed in as: what it is told is for that bridge alone.
+	bridgeID, clientID string
 }
 
 var errGone = errors.New("the socket closed")
@@ -357,6 +360,10 @@ func (c *conn) write(ctx context.Context) {
 	}
 }
 
+// noRedirects dials the socket where it was asked to and nowhere else: a
+// redirect would carry the bridge's credentials to another address.
+var noRedirects = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
 // serveConn opens one Socket.IO connection, performs the handshake, then serves
 // it until the connection drops or ctx ends.
 func serveConn(ctx context.Context, cfg config.Config) error {
@@ -372,7 +379,7 @@ func serveConn(ctx context.Context, cfg config.Config) error {
 	hdr.Set("Authorization", cfg.ClientID+":"+cfg.ClientSecret)
 
 	dialCtx, dialCancel := context.WithTimeout(connCtx, 20*time.Second)
-	ws, _, err := websocket.Dial(dialCtx, socketURL(cfg.APIBaseURL), &websocket.DialOptions{HTTPHeader: hdr})
+	ws, _, err := websocket.Dial(dialCtx, socketURL(cfg.APIBaseURL), &websocket.DialOptions{HTTPHeader: hdr, HTTPClient: noRedirects})
 	dialCancel()
 	if err != nil {
 		return fmt.Errorf("dial: %w", err)
@@ -455,6 +462,7 @@ connected:
 	setStatus(Status{Connected: true, Since: time.Now().UTC().Format(time.RFC3339)})
 
 	c := newConn(ws)
+	c.bridgeID, c.clientID = cfg.BridgeID, cfg.ClientID
 	go c.write(connCtx)
 	streams.Default.Attach(connCtx, c)
 	defer streams.Default.Detach()
@@ -606,7 +614,7 @@ func handle(ctx context.Context, c *conn, e event) {
 		if err := json.Unmarshal(e.data, &m); err != nil || m.Portal == nil {
 			return
 		}
-		ApplyPortalFeatures(m.Portal)
+		ApplyPortalFeatures(m.Portal, c.bridgeID, c.clientID)
 	case "exception":
 		logx.Warn("apisocket", "the API refused a message: %s", trunc(e.data))
 	default:
@@ -625,20 +633,29 @@ func handle(ctx context.Context, c *conn, e event) {
 	}
 }
 
-// ApplyPortalFeatures keeps ViaVeritas's switches as it said them: a
-// reload-modify-save, so nothing else on disk is undone. The running service
-// sees the change within config.LiveInterval and closes what may no longer run.
-func ApplyPortalFeatures(portal map[config.Feature]bool) {
-	cfg, err := config.Load()
+// ApplyPortalFeatures keeps ViaVeritas's switches as it said them to the
+// bridge paired as bridgeID and clientID, under the config's lock so nothing
+// else on disk is undone, and never once the bridge was paired again. The
+// running service sees the change within config.LiveInterval and closes what
+// may no longer run.
+func ApplyPortalFeatures(portal map[config.Feature]bool, bridgeID, clientID string) {
+	var changed bool
+	next, err := config.Update(func(c *config.Config) error {
+		if c.BridgeID != bridgeID || c.ClientID != clientID {
+			return config.ErrUnchanged
+		}
+		var n config.Config
+		if n, changed = c.WithPortalFeatures(portal); !changed {
+			return config.ErrUnchanged
+		}
+		*c = n
+		return nil
+	})
 	if err != nil {
-		return
-	}
-	next, changed := cfg.WithPortalFeatures(portal)
-	if !changed {
-		return
-	}
-	if err := config.Save(next); err != nil {
 		logx.Warn("apisocket", "could not keep ViaVeritas's switches: %v", err)
+		return
+	}
+	if !changed {
 		return
 	}
 	var off []string

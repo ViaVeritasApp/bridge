@@ -294,5 +294,5 @@ func (s *srv) handlePair(w http.ResponseWriter, r *http.Request) {
 	if apiURL == "" {
 		apiURL = config.Defaults().APIBaseURL
 	}
-	s.runSelf(w, r, "pair", code, "--api-url", apiURL)
+	s.runSelfWith(w, r, code+"\n", "pair", "-", "--api-url", apiURL)
 }

@@ -12,6 +12,7 @@ import (
 	"bridge/internal/control"
 	"bridge/internal/logx"
 	"bridge/internal/platform"
+	"bridge/internal/utils"
 )
 
 // The service reads its switches again within seconds of a change, so none of
@@ -64,13 +65,19 @@ func runFeatureSet(on bool) func(*cobra.Command, []string) error {
 		if err != nil {
 			return err
 		}
-		cfg := config.LoadOrDefaults()
-		if cfg.Allows(f) == on {
+		already := false
+		if _, err := config.Update(func(c *config.Config) error {
+			if already = c.Allows(f) == on; already {
+				return config.ErrUnchanged
+			}
+			*c = c.WithFeature(f, on)
+			return nil
+		}); err != nil {
+			return err
+		}
+		if already {
 			logx.Ok("bridge", "%s is %s on this computer already", f, map[bool]string{true: "on", false: "off"}[on])
 			return nil
-		}
-		if err := config.Save(cfg.WithFeature(f, on)); err != nil {
-			return err
 		}
 		if !on {
 			logx.Ok("bridge", "%s is off on this computer: ViaVeritas can't turn it on", f)
@@ -89,14 +96,19 @@ func runPause(paused bool) func(*cobra.Command, []string) error {
 		if err := platform.Require("pausing remote access"); err != nil {
 			return err
 		}
-		cfg := config.LoadOrDefaults()
-		if cfg.RemotePaused == paused {
+		already := false
+		if _, err := config.Update(func(c *config.Config) error {
+			if already = c.RemotePaused == paused; already {
+				return config.ErrUnchanged
+			}
+			c.RemotePaused = paused
+			return nil
+		}); err != nil {
+			return err
+		}
+		if already {
 			logx.Ok("bridge", "remote access is %s already", map[bool]string{true: "paused", false: "on"}[paused])
 			return nil
-		}
-		cfg.RemotePaused = paused
-		if err := config.Save(cfg); err != nil {
-			return err
 		}
 		if paused {
 			logx.Ok("bridge", "remote access paused: what is open ends, and nothing opens until `bridge resume`")
@@ -132,7 +144,7 @@ func runSessionsList(_ *cobra.Command, _ []string) error {
 		if by == "" {
 			by = "ViaVeritas"
 		}
-		fmt.Printf("%-38s %-10s %-30s %s\n", s.ID, s.Kind, by, s.OpenedAt.Local().Format(time.DateTime))
+		fmt.Printf("%-38s %-10s %-30s %s\n", utils.Printable(s.ID, false), utils.Printable(s.Kind, false), utils.Printable(by, false), s.OpenedAt.Local().Format(time.DateTime))
 	}
 	return nil
 }
@@ -145,9 +157,10 @@ func runSessionsRunAs(_ *cobra.Command, args []string) error {
 	if !runAs.Known() {
 		return fmt.Errorf("choose %s (the person signed in at this computer) or %s (its administrator)", config.RunAsUser, config.RunAsSystem)
 	}
-	cfg := config.LoadOrDefaults()
-	cfg.RunAs = runAs
-	if err := config.Save(cfg); err != nil {
+	if _, err := config.Update(func(c *config.Config) error {
+		c.RunAs = runAs
+		return nil
+	}); err != nil {
 		return err
 	}
 	if runAs == config.RunAsSystem {
@@ -166,9 +179,10 @@ func runSessionsNotices(_ *cobra.Command, args []string) error {
 	if on != "on" && on != "off" {
 		return errors.New("choose on or off")
 	}
-	cfg := config.LoadOrDefaults()
-	cfg.HideSessionNotices = on == "off"
-	if err := config.Save(cfg); err != nil {
+	if _, err := config.Update(func(c *config.Config) error {
+		c.HideSessionNotices = on == "off"
+		return nil
+	}); err != nil {
 		return err
 	}
 	logx.Ok("bridge", "the screen %s when ViaVeritas opens a terminal or runs a command; the log always does", map[bool]string{true: "says", false: "doesn't say"}[on == "on"])

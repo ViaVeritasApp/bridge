@@ -7,10 +7,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"bridge/internal/safefs"
+	"bridge/internal/utils"
 )
 
 type level int
@@ -82,11 +86,13 @@ func emit(l level, comp, format string, args ...any) {
 		return
 	}
 	ts := time.Now().Format("15:04:05.000")
-	tag := "[" + comp + "]"
+	tag := "[" + utils.Printable(comp, false) + "]"
 	if pad := compWidth - len(tag); pad > 0 {
 		tag = tag + strings.Repeat(" ", pad)
 	}
-	msg := fmt.Sprintf(format, args...)
+	// A line of its own starts with a time: a message's further lines are
+	// indented so none passes for an entry.
+	msg := strings.ReplaceAll(utils.Printable(fmt.Sprintf(format, args...), true), "\n", "\n    ")
 
 	line := fmt.Sprintf("%s  %s  %s  %s\n",
 		paint(ts, cDim),
@@ -134,7 +140,10 @@ func (b bestEffortWriter) Write(p []byte) (int, error) {
 // for a durable, tailable log on every platform. Call once at startup; on failure
 // it leaves output unchanged and returns the error.
 func EnableFileLogging(path string) error {
-	rf := newRotatingFile(path, 10<<20, 3) // 10 MiB x 3 backups (~40 MiB cap)
+	if err := safefs.SecureLogDir(filepath.Dir(path)); err != nil {
+		return err
+	}
+	rf := newRotatingFile(path, 10<<20, backups) // 10 MiB x 3 backups (~40 MiB cap)
 	// Probe write access now so a permissions problem surfaces immediately.
 	if _, err := rf.Write(nil); err != nil {
 		return err
@@ -146,7 +155,46 @@ func EnableFileLogging(path string) error {
 	// The file is read as plain lines (the dashboard, `bridge logs`). A service
 	// has no terminal, though its stdout (/dev/null) passes for one.
 	colorOn = false
+	file = rf
 	mu.Unlock()
+	return nil
+}
+
+// backups is how many rotated logs are kept beside the active one.
+const backups = 3
+
+// file is the log file being written, once EnableFileLogging ran.
+var file *rotatingFile
+
+// Rotate starts a new log file: what was written so far moves to the first backup.
+func Rotate() error {
+	mu.Lock()
+	rf := file
+	mu.Unlock()
+	if rf == nil {
+		return nil
+	}
+	rf.mu.Lock()
+	defer rf.mu.Unlock()
+	return rf.rotateLocked()
+}
+
+// RotateFile moves the log at path to its first backup, as Rotate does, for a
+// log no process has open.
+func RotateFile(path string) error {
+	if _, err := os.Lstat(path); err != nil {
+		return nil
+	}
+	rf := newRotatingFile(path, 10<<20, backups)
+	rf.mu.Lock()
+	defer rf.mu.Unlock()
+	if err := rf.rotateLocked(); err != nil {
+		return err
+	}
+	if rf.f != nil {
+		_ = rf.f.Close()
+		rf.f = nil
+	}
 	return nil
 }
 

@@ -23,6 +23,7 @@ import (
 
 	"bridge/internal/config"
 	"bridge/internal/logx"
+	"bridge/internal/utils"
 )
 
 const (
@@ -218,10 +219,17 @@ func (r *Registry) Detach() {
 
 // Open answers a stream_open, starting its handler when it may run.
 func (r *Registry) Open(o Open) OpenAnswer {
-	// The kind's own check runs outside the lock: it may ask the system (who is signed in).
+	// The kind's own check runs outside the lock: it may ask the system (who is
+	// signed in). It runs only for a kind this computer lets run now.
 	r.mu.Lock()
 	k, known := r.kinds[o.Kind]
+	current := r.config
 	r.mu.Unlock()
+	if known && k.feature != "" {
+		if code, msg := refusal(current(), k.feature); code != "" {
+			return OpenAnswer{Code: code, Message: msg}
+		}
+	}
 	if known && k.check != nil {
 		if err := k.check(o); err != nil {
 			var refusal *Refusal
@@ -282,6 +290,12 @@ func (r *Registry) Open(o Open) OpenAnswer {
 	r.open[o.ID] = s
 	logx.Info("streams", "opened %s stream %s for %s", o.Kind, short(o.ID), who(o.User))
 	go func() {
+		defer func() {
+			if p := recover(); p != nil {
+				logx.Error("streams", "%s stream %s failed: %v", o.Kind, short(o.ID), p)
+				s.end(CodeError, "the bridge failed while running it", nil)
+			}
+		}()
 		err := k.handler(s)
 		if err != nil {
 			s.end(CodeError, err.Error(), nil)
@@ -321,9 +335,17 @@ func (r *Registry) Data(raw json.RawMessage) {
 	if s == nil {
 		return
 	}
+	if len(m.D) > base64.StdEncoding.EncodedLen(ChunkSize) {
+		s.end(CodeFlow, "a chunk was larger than a stream's chunks can be", nil)
+		return
+	}
 	b, err := base64.StdEncoding.DecodeString(m.D)
 	if err != nil {
 		s.end(CodeInvalid, "unreadable data", nil)
+		return
+	}
+	if len(b) > ChunkSize {
+		s.end(CodeFlow, "a chunk was larger than a stream's chunks can be", nil)
 		return
 	}
 	s.receive(m.Seq, b)
@@ -442,6 +464,7 @@ type Stream struct {
 	consumed     int
 	nextIn       uint64
 	pending      map[uint64][]byte
+	pendingBytes int
 	remoteClosed bool
 	closed       bool
 	credit       int
@@ -486,8 +509,13 @@ func (s *Stream) receive(seq uint64, b []byte) {
 		s.mu.Unlock()
 		return // seen already
 	case seq > s.nextIn:
+		if _, seen := s.pending[seq]; seen {
+			s.mu.Unlock()
+			return
+		}
 		s.pending[seq] = b
-		if len(s.pending) > maxPending {
+		s.pendingBytes += len(b)
+		if len(s.pending) > maxPending || s.queued+s.pendingBytes > Window {
 			s.mu.Unlock()
 			s.end(CodeFlow, "data arrived out of order", nil)
 			return
@@ -502,9 +530,10 @@ func (s *Stream) receive(seq uint64, b []byte) {
 			break
 		}
 		delete(s.pending, s.nextIn)
+		s.pendingBytes -= len(next)
 		s.push(next)
 	}
-	over := s.queued > Window
+	over := s.queued+s.pendingBytes > Window
 	s.mu.Unlock()
 	if over {
 		s.end(CodeFlow, "more data arrived than the bridge made room for", nil)
@@ -720,6 +749,7 @@ func short(id string) string {
 }
 
 func who(u User) string {
+	u.Name, u.Email, u.ID = utils.Printable(u.Name, false), utils.Printable(u.Email, false), utils.Printable(u.ID, false)
 	switch {
 	case u.Name != "" && u.Email != "":
 		return u.Name + " <" + u.Email + ">"

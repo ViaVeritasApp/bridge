@@ -20,6 +20,7 @@ type Plan struct {
 	Total       int      // files[] count that would be uploaded
 	Indexed     int      // files already recorded in index.txt (snapshot size)
 	Skipped     int      // entries the scan could not read (permissions/races)
+	LeftOut     int      // files left out because ViaVeritas would refuse them
 	ScanTook    time.Duration
 }
 
@@ -47,6 +48,7 @@ func PreviewProgress(ctx context.Context, cfg config.Config, onScan func(scanned
 		IndexFound:  r.hadIndex,
 		Indexed:     len(r.snapshot),
 		Skipped:     r.skipped,
+		LeftOut:     len(r.refused),
 		ScanTook:    r.scanTook,
 	}
 	switch {

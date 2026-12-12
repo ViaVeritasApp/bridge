@@ -26,5 +26,5 @@ func showNotice(title, text string) error {
 	defer cancel()
 	return exec.CommandContext(ctx, "runuser", "-u", name, "--", "env",
 		"DISPLAY=:0", "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/"+u.Uid+"/bus",
-		"notify-send", "--app-name=ViaVeritas", title, text).Run()
+		"notify-send", "--app-name=ViaVeritas", "--", title, text).Run()
 }

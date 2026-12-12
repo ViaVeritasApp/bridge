@@ -1,10 +1,15 @@
 package bridgesrv
 
 import (
+	"context"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"bridge/internal/config"
 )
@@ -125,4 +130,98 @@ func TestHealthzSaysOnlyThatItIsUp(t *testing.T) {
 	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"ok":true}` {
 		t.Fatalf("got %d %q", rec.Code, rec.Body.String())
 	}
+}
+
+// Before its certificate the bridge serves no file: a link would go in the
+// clear over the network.
+func TestFilesWaitForTheCertificate(t *testing.T) {
+	config.SetPath(filepath.Join(t.TempDir(), "config.json"))
+	t.Cleanup(func() { config.SetPath("") })
+	cfg := config.Config{BridgePort: freePort(t)}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Serve(ctx, cfg) }()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	base := fmt.Sprintf("http://127.0.0.1:%d", cfg.BridgePort)
+	var res *http.Response
+	var err error
+	for i := 0; i < 50; i++ {
+		if res, err = http.Get(base + "/healthz"); err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("/healthz = %d", res.StatusCode)
+	}
+	res, err = http.Get(base + "/files?path=/Data/a.pdf&expires=1&user_id=x&sig=00")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusForbidden {
+		t.Errorf("/files over plain HTTP = %d, want 403", res.StatusCode)
+	}
+}
+
+func TestLimitListenerHoldsConnectionsBeyondItsLimit(t *testing.T) {
+	inner, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln := limitListener(inner, 1)
+	defer ln.Close()
+
+	accepted := make(chan net.Conn, 2)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			accepted <- c
+		}
+	}()
+	a, err := net.Dial("tcp", inner.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	b, err := net.Dial("tcp", inner.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+
+	first := <-accepted
+	select {
+	case <-accepted:
+		t.Fatal("a second connection was taken past the limit")
+	case <-time.After(100 * time.Millisecond):
+	}
+	first.Close()
+	select {
+	case c := <-accepted:
+		c.Close()
+	case <-time.After(2 * time.Second):
+		t.Fatal("the waiting connection wasn't taken once a slot freed")
+	}
+}
+
+func freePort(t *testing.T) int {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port
 }

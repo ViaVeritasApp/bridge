@@ -11,10 +11,13 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"bridge/internal/config"
+	"bridge/internal/control"
 	"bridge/internal/streams"
+	"bridge/internal/utils"
 )
 
 // Codes a proxy stream is closed with, beside the streams' own.
@@ -22,7 +25,11 @@ const (
 	CodeUnreachable = "unreachable"
 	CodeTLS         = "tls"
 	CodeTimeout     = "timeout"
+	CodeNotAllowed  = "not_allowed"
 )
+
+// A tcp stream ends after tcpIdle without a byte either way, and after tcpMaxTime in all.
+var tcpIdle, tcpMaxTime = 30 * time.Minute, 4 * time.Hour
 
 const (
 	// MaxHTTP and MaxTCP open at once on this bridge.
@@ -63,10 +70,17 @@ func resolve(ctx context.Context, host string) ([]net.IP, error) {
 	return ips, nil
 }
 
-// dial connects to the first address that answers.
+// dial connects to the first address that answers. The bridge's own
+// listeners on this computer (its setup page, its control port) are never
+// reached through it.
 func dial(ctx context.Context, ips []net.IP, port int) (net.Conn, error) {
 	d := net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}
 	var last error
+	for _, ip := range ips {
+		if ownListener(ip, port) {
+			return nil, &streams.Refusal{Code: CodeNotAllowed, Message: "the bridge's own setup page and control port aren't reached through it"}
+		}
+	}
 	for _, ip := range ips {
 		conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(ip.String(), strconv.Itoa(port)))
 		if err == nil {
@@ -76,6 +90,30 @@ func dial(ctx context.Context, ips []net.IP, port int) (net.Conn, error) {
 	}
 	return nil, &streams.Refusal{Code: CodeUnreachable, Message: fmt.Sprintf("it couldn't be reached from this computer: %v", last)}
 }
+
+// ownListener: ip and port are where this computer's bridge answers its own
+// tools: the setup page's ports, and the service's control port.
+func ownListener(ip net.IP, port int) bool {
+	if (port < setupPorts[0] || port > setupPorts[1]) && (control.Port() == 0 || port != control.Port()) {
+		return false
+	}
+	if ip.IsLoopback() || ip.IsUnspecified() {
+		return true
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return true
+	}
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.Equal(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// setupPorts are the ports the setup page picks from.
+var setupPorts = [2]int{7700, 7799}
 
 // refuse closes a stream with a refusal's code, or as an error.
 func refuse(s *streams.Stream, err error) {
@@ -96,6 +134,9 @@ func checkTCP(o streams.Open) error {
 	if err := json.Unmarshal(o.Params, &p); err != nil || strings.TrimSpace(p.Host) == "" || p.Port < 1 || p.Port > 65535 {
 		return &streams.Refusal{Code: streams.CodeInvalid, Message: "a connection names a host and a port"}
 	}
+	if len(p.Host) > 255 || strings.ContainsRune(p.Host, '%') || strings.IndexFunc(p.Host, utils.IsControl) >= 0 {
+		return &streams.Refusal{Code: streams.CodeInvalid, Message: "a connection's host is a name or an address, without a zone"}
+	}
 	return nil
 }
 
@@ -105,32 +146,60 @@ func checkTCP(o streams.Open) error {
 func TCP(s *streams.Stream) error {
 	var p tcpParams
 	_ = json.Unmarshal(s.Params, &p)
+	addr := net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
+	logInfo("connecting %s to %q (stream %s)", who(s.User), addr, s.ID)
 	ctx, cancel := context.WithTimeout(s.Context(), resolveTimeout+dialTimeout)
 	ips, err := resolve(ctx, p.Host)
 	if err != nil {
 		cancel()
+		logInfo("couldn't connect %s to %q: %v", who(s.User), addr, err)
 		refuse(s, err)
 		return nil
 	}
 	conn, err := dial(ctx, ips, p.Port)
 	cancel()
 	if err != nil {
+		logInfo("couldn't connect %s to %q: %v", who(s.User), addr, err)
 		refuse(s, err)
 		return nil
 	}
 	defer conn.Close()
-	logInfo("connected %s to %s (%s)", who(s.User), net.JoinHostPort(p.Host, strconv.Itoa(p.Port)), conn.RemoteAddr())
+	logInfo("connected %s to %q (%s)", who(s.User), addr, conn.RemoteAddr())
 	s.Info(map[string]any{"address": conn.RemoteAddr().String()})
 
+	var last atomic.Int64
+	touch := func() { last.Store(time.Now().UnixNano()) }
+	touch()
 	go func() {
 		<-s.Context().Done()
 		_ = conn.Close()
+	}()
+	go func() {
+		tick := time.NewTicker(min(time.Minute, tcpIdle/4))
+		defer tick.Stop()
+		longest := time.NewTimer(tcpMaxTime)
+		defer longest.Stop()
+		for {
+			select {
+			case <-s.Context().Done():
+				return
+			case <-longest.C:
+				s.Close(streams.CodeTooLong, "it was open four hours, the longest a connection stays")
+				return
+			case <-tick.C:
+				if time.Since(time.Unix(0, last.Load())) >= tcpIdle {
+					s.Close(streams.CodeIdle, "nothing went through it for thirty minutes")
+					return
+				}
+			}
+		}
 	}()
 	go func() {
 		buf := make([]byte, streams.ChunkSize)
 		for {
 			n, err := s.Read(buf)
 			if n > 0 {
+				touch()
 				if _, werr := conn.Write(buf[:n]); werr != nil {
 					return
 				}
@@ -147,6 +216,7 @@ func TCP(s *streams.Stream) error {
 	for {
 		n, err := conn.Read(buf)
 		if n > 0 {
+			touch()
 			if _, werr := s.Write(buf[:n]); werr != nil {
 				return nil
 			}
@@ -160,9 +230,9 @@ func TCP(s *streams.Stream) error {
 func who(u streams.User) string {
 	switch {
 	case u.Name != "":
-		return u.Name
+		return utils.Printable(u.Name, false)
 	case u.Email != "":
-		return u.Email
+		return utils.Printable(u.Email, false)
 	}
 	return "ViaVeritas"
 }

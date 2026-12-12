@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -77,5 +78,39 @@ func TestPostSyncRejectionIsNotRateLimited(t *testing.T) {
 	var rl *httpx.RateLimited
 	if err == nil || errors.As(err, &rl) {
 		t.Fatalf("postSync = %v, want a plain rejection", err)
+	}
+}
+
+// A download that finds another file than the one indexed has the scans read
+// its identity again, until the index has another.
+func TestADownloadFindingAnotherFileHasItReadAgain(t *testing.T) {
+	t.Cleanup(func() {
+		rechecks.mu.Lock()
+		rechecks.ids = nil
+		rechecks.mu.Unlock()
+	})
+	for len(nudges) > 0 {
+		<-nudges
+	}
+	Recheck("/Data/a.pdf", "f1:1")
+	if len(nudges) != 1 {
+		t.Fatal("no scan asked for")
+	}
+	<-nudges
+	Recheck("/Data/a.pdf", "f1:1")
+	if len(nudges) != 0 {
+		t.Error("a scan asked for again for a file already waiting")
+	}
+	if !recheckDue("/Data/a.pdf", "f1:1") || !recheckDue("/Data/a.pdf", "f1:1") {
+		t.Error("not due while the index has the identity found stale")
+	}
+	if recheckDue("/Data/a.pdf", "f1:2") || recheckDue("/Data/a.pdf", "f1:1") {
+		t.Error("still due once the index has another identity")
+	}
+	for i := 0; i < maxRechecks+10; i++ {
+		Recheck(fmt.Sprintf("/Data/%d", i), "f1:1")
+	}
+	if len(rechecks.ids) != maxRechecks {
+		t.Errorf("%d waiting, want at most %d", len(rechecks.ids), maxRechecks)
 	}
 }

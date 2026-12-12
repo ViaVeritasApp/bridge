@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,6 +36,7 @@ import (
 
 	"bridge/internal/config"
 	"bridge/internal/logx"
+	"bridge/internal/safefs"
 	"bridge/internal/telemetry"
 	"bridge/internal/utils"
 )
@@ -102,6 +104,8 @@ type state struct {
 	Status
 	Starts int    `json:"starts,omitempty"`
 	Offer  *Offer `json:"offer,omitempty"`
+	// Previous is the SHA-256 of the program set aside for a rollback.
+	Previous string `json:"previous,omitempty"`
 }
 
 const (
@@ -125,6 +129,8 @@ type Manager struct {
 	GOOS, Arch      string
 	Keys            []ed25519.PublicKey
 	Client          *http.Client
+	// Hosts are the hosts a release is fetched from; nil is ReleaseHost.
+	Hosts func(host string) bool
 	// Restart ends the process so the service manager starts it again.
 	Restart func()
 	// ConfirmWithin is how long the new version has to reach ViaVeritas.
@@ -158,8 +164,8 @@ func New(restart func()) *Manager {
 		Arch:    config.ReleaseArch(),
 		Keys:    TrustedKeys(),
 		Client: &http.Client{Transport: transport, CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if req.URL.Scheme != "https" || len(via) > 5 {
-				return errors.New("a release is fetched over https only")
+			if req.URL.Scheme != "https" || !ReleaseHost(req.URL.Hostname()) || len(via) > 5 {
+				return errors.New("a release is fetched over https from its release host only")
 			}
 			return nil
 		}},
@@ -288,7 +294,7 @@ func (m *Manager) refusal(offer Offer) error {
 		return &Refusal{CodeDevBuild, "a developer's build doesn't update itself"}
 	case !sameFile(m.Running, m.Binary):
 		return &Refusal{CodeNotInstalled, "only the bridge installed as a service updates itself"}
-	case !config.IsRelease(offer.Version) || offer.Asset == "" || !isHTTPS(offer.URL) || !isHTTPS(offer.SumsURL) || !isHTTPS(offer.SignatureURL):
+	case !config.IsRelease(offer.Version) || offer.Asset == "" || !m.fetchable(offer.URL) || !m.fetchable(offer.SumsURL) || !m.fetchable(offer.SignatureURL):
 		return &Refusal{CodeInvalid, "the offer doesn't name a release that can be fetched"}
 	case config.CompareVersions(offer.Version, m.Version) <= 0:
 		return &Refusal{CodeNotNewer, fmt.Sprintf("it runs %s already", m.Version)}
@@ -392,6 +398,14 @@ func (m *Manager) swap(bin string) error {
 	if err := os.Remove(prev); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove the version kept from before: %w", err)
 	}
+	sum, err := sha256Of(m.Binary)
+	if err != nil {
+		return fmt.Errorf("read the running version: %w", err)
+	}
+	m.mu.Lock()
+	m.st.Previous = sum
+	m.save()
+	m.mu.Unlock()
 	if err := renameRetry(m.Binary, prev); err != nil {
 		return fmt.Errorf("set the running version aside: %w", err)
 	}
@@ -407,6 +421,20 @@ func (m *Manager) rollback(reason string) {
 	prev, failed := previousPath(m.Binary), failedPath(m.Binary)
 	if _, err := os.Stat(prev); err != nil {
 		m.fail("start", reason+"; the version before wasn't kept to go back to")
+		return
+	}
+	m.mu.Lock()
+	want := m.st.Previous
+	m.mu.Unlock()
+	sum, err := sha256Of(prev)
+	kept := err == nil && sum == want
+	if want == "" {
+		// Set aside by a release that kept no hash of it.
+		kept = err == nil && safefs.Trusted(prev)
+	}
+	if !kept {
+		_ = os.Remove(prev)
+		m.fail("start", reason+"; the version kept from before isn't the one set aside, so it wasn't put back")
 		return
 	}
 	_ = os.Remove(failed)
@@ -482,8 +510,12 @@ func (m *Manager) context() context.Context {
 // load reads update-state.json. Holds m.mu.
 func (m *Manager) load() {
 	m.st = state{}
-	if b, err := os.ReadFile(m.statePath()); err == nil {
-		_ = json.Unmarshal(b, &m.st)
+	if safefs.Trusted(m.statePath()) {
+		if f, _, err := safefs.OpenRead(m.statePath()); err == nil {
+			b, _ := io.ReadAll(io.LimitReader(f, 1<<20))
+			f.Close()
+			_ = json.Unmarshal(b, &m.st)
+		}
 	}
 	m.saved = m.st.Phase
 	// Downloading or installing don't outlive the process that did them.
@@ -555,8 +587,8 @@ func (m *Manager) download(ctx context.Context, url, dst, want string) (string, 
 }
 
 func (m *Manager) get(ctx context.Context, url string) (*http.Response, error) {
-	if !isHTTPS(url) {
-		return nil, errors.New("a release is fetched over https only")
+	if !m.fetchable(url) {
+		return nil, errors.New("a release is fetched over https from its release host only")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -631,6 +663,42 @@ func sameFile(a, b string) bool {
 	return os.SameFile(sa, sb)
 }
 
-func isHTTPS(url string) bool { return strings.HasPrefix(url, "https://") }
+// ReleaseHost reports whether host serves the bridge's releases: GitHub, and
+// the hosts its downloads are sent on to.
+func ReleaseHost(host string) bool {
+	host = strings.ToLower(host)
+	return host == "github.com" || strings.HasSuffix(host, ".githubusercontent.com")
+}
+
+// fetchable: an https address on a release host.
+func (m *Manager) fetchable(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Hostname() == "" {
+		return false
+	}
+	if m.Hosts != nil {
+		return m.Hosts(u.Hostname())
+	}
+	return ReleaseHost(u.Hostname())
+}
+
+// Leftovers are what an update leaves in dir beside binary: its state, the
+// download, and the versions set aside.
+func Leftovers(dir, binary string) []string {
+	return []string{filepath.Join(dir, "update-state.json"), filepath.Join(dir, "updates"), previousPath(binary), failedPath(binary)}
+}
+
+func sha256Of(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
 
 func now() string { return time.Now().UTC().Format(time.RFC3339) }

@@ -9,7 +9,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
 )
 
 func newStore(t *testing.T) (*Store, string) {
@@ -154,7 +153,16 @@ func TestRedact(t *testing.T) {
 		`dial https://api.viaveritas.app/bridges/sync failed`: `dial https://api.viaveritas.app/bridges/sync failed`,
 		`at /opt/viaveritas/bridge/internal/watch/scan.go:7`:  `at watch/scan.go:7`,
 		`bridge/internal/watch/scan.go:7 +0x1`:                `bridge/internal/watch/scan.go:7 +0x1`,
-		`share \\nas\scans\a.pdf gone`:                        `share <path> gone`,
+		`share \\nas\scans\a.pdf gone`:                        `share <path>`,
+		`open C:\Users\Anna Smith\Desktop\x.txt: denied`:      `open <path>: denied`,
+		`stat /home/anna smith/notes.txt`:                     `stat <path>`,
+		`error:/home/anna/x`:                                  `error:<path>`,
+		`file:C:\Users\anna`:                                  `file:<path>`,
+		`"C:\\Users\\anna\\x.txt"`:                            `"<path>"`,
+		`open /secret: denied`:                                `open <path>: denied`,
+		`open C:\x.txt: denied`:                               `open <path>: denied`,
+		"\tC:/Users/Anna Smith/go/pkg/mod/x/y.go:12 +0x1d":    "\tx/y.go:12 +0x1d",
+		`1 / 2 and/or 3/4`:                                    `1 / 2 and/or 3/4`,
 	}
 	for in, want := range cases {
 		if got := Redact(in); got != want {

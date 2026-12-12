@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/kardianos/service"
@@ -33,6 +34,8 @@ func main() {
 				return fmt.Errorf("resolve --config %q: %w", v, err)
 			}
 			config.SetPath(abs)
+		} else {
+			warnLegacyState(cmd)
 		}
 		return nil
 	}
@@ -43,6 +46,7 @@ func main() {
 		RunE:  runInstall,
 	}
 	installCmd.Flags().Bool("force", false, "replace an installed bridge even when it is newer")
+	installCmd.Flags().String("migrate-from", "", "bring in the pairing and synced folders of a bridge set up in this folder; its remote features, run_as, log sources and notices start from their defaults")
 	root.AddCommand(installCmd)
 
 	root.AddCommand(&cobra.Command{
@@ -176,9 +180,9 @@ func main() {
 	})
 
 	pairCmd := &cobra.Command{
-		Use:   "pair <code>",
-		Short: "Claim a pairing code and persist config",
-		Args:  cobra.ExactArgs(1),
+		Use:   "pair [code]",
+		Short: "Claim a pairing code and persist config (with no code, or -, it is read from standard input)",
+		Args:  cobra.MaximumNArgs(1),
 		RunE:  runPair,
 	}
 	pairCmd.Flags().String("api-url", "", "API base URL (default "+config.Defaults().APIBaseURL+")")
@@ -249,6 +253,35 @@ func main() {
 		}
 		os.Exit(1)
 	}
+}
+
+// warnLegacyState tells whoever runs a command from the folder of a bridge set
+// up before installs copied themselves that the command reads the
+// installation's settings, not those its service runs on.
+func warnLegacyState(cmd *cobra.Command) {
+	switch cmd.Name() {
+	case "version", "service", "help", "completion":
+		return
+	case "install":
+		if from, _ := cmd.Flags().GetString("migrate-from"); from != "" {
+			return
+		}
+	}
+	dir := config.LegacyState()
+	if dir == "" {
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		exe = "bridge"
+	}
+	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+	run := "sudo " + quote(exe) + " install --migrate-from " + quote(dir)
+	if runtime.GOOS == "windows" {
+		run = `"` + exe + `" install --migrate-from "` + dir + `", from a prompt run as administrator`
+	}
+	logx.Warn("bridge", "%s holds the settings of a bridge set up there, which a service running the program from there reads; "+
+		"this command reads and changes those in %s. Bring them in first: %s", dir, config.InstallDir(), run)
 }
 
 // runBare is a person running the program with no arguments: a double-click

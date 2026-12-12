@@ -3,7 +3,10 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
+
+	"bridge/internal/safefs"
 )
 
 // An upgrade replaces the binary and keeps config.json: the version is the build's.
@@ -32,8 +35,10 @@ func TestLoadReportsTheRunningBuild(t *testing.T) {
 	}
 }
 
-// Whichever copy of the program runs, the installation's state is the bridge's;
-// beside the program only until an install moves it.
+// Whichever copy of the program runs, the installation's state is the bridge's.
+// Only a service still running from the folder it was set up in, before
+// installs copied themselves, reads the state beside it, and only while no
+// other account could have changed it.
 func TestStateLivesInTheInstallation(t *testing.T) {
 	install := t.TempDir()
 	SetInstallDir(install)
@@ -48,16 +53,26 @@ func TestStateLivesInTheInstallation(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.Remove(beside) })
-	if Dir() != ExeDir() {
-		t.Errorf("set up beside the program: state in %q, want %q", Dir(), ExeDir())
+	if Dir() != install {
+		t.Errorf("a copy run from elsewhere: state in %q, want the installation %q", Dir(), install)
+	}
+	if safefs.Trusted(ExeDir()) && LegacyState() != ExeDir() {
+		t.Errorf("a bridge set up beside its program isn't told: %q", LegacyState())
 	}
 
-	if err := os.WriteFile(filepath.Join(install, "config.json"), []byte(`{}`), 0o600); err != nil {
+	serviceProcess = true
+	t.Cleanup(func() { serviceProcess = false })
+	if safefs.Trusted(ExeDir()) && Dir() != ExeDir() {
+		t.Errorf("a service set up beside its program: state in %q, want %q", Dir(), ExeDir())
+	}
+	if err := os.Chmod(beside, 0o666); err != nil {
 		t.Fatal(err)
 	}
-	if Dir() != install {
-		t.Errorf("installed: state in %q, want the installation %q", Dir(), install)
+	if runtime.GOOS != "windows" && (Dir() != install || LegacyState() != "") {
+		t.Errorf("settings others could change were taken: state in %q", Dir())
 	}
+	serviceProcess = false
+
 	if got := (Config{}).LogDir(); got != filepath.Join(install, "logs") {
 		t.Errorf("logs in %q", got)
 	}

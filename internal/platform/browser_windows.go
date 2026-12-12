@@ -15,6 +15,13 @@ func (osImpl) OpenBrowser(url string) {
 	_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
 }
 
+// InvokerTempDir is the temporary folder of the account the wizard runs as,
+// whose browser OpenBrowser starts.
+func InvokerTempDir() string { return os.TempDir() }
+
+// GiveToInvoker changes nothing: the browser runs as the wizard's own account.
+func GiveToInvoker(string) error { return nil }
+
 // FilesystemRoot is "" on Windows: the folder browser presents the drive list
 // (see DriveLetters) as the root rather than a single "/" path.
 func (osImpl) FilesystemRoot() string { return "" }

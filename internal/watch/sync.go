@@ -5,8 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
-	"path/filepath"
+	"path"
 	"sort"
 	"strings"
 	"sync"
@@ -33,7 +34,17 @@ type syncBody struct {
 	// Deleted holds each removed file's OS file-ID ("<dev>:<ino>"), not its
 	// path, so the server matches deletions by identity.
 	Deleted []string `json:"deleted,omitempty"`
+	// Unavailable, in a full sync, names the folders (`/Scans`, `/Scans/2026`)
+	// that couldn't be read: what Files has under them stays.
+	Unavailable []string `json:"unavailable,omitempty"`
 }
+
+// maxUnavailable is how many unreadable folders a full sync can name;
+// maxSyncAnswer bounds what is read of its answer.
+const (
+	maxUnavailable = 10000
+	maxSyncAnswer  = 16 << 20
+)
 
 // SyncAttribution is one entry in the API's sync response: the row id assigned
 // for a file, keyed by path. The bridge folds these into index.txt so Get can
@@ -75,6 +86,53 @@ func Nudge() {
 
 // Nudged is where the service loop hears a Nudge.
 func Nudged() <-chan struct{} { return nudges }
+
+// rechecks are the files a download found to be other than the ones indexed,
+// by path, with the identity indexed. On Windows a listing gives no identity,
+// so a scan reads one only for a file whose size or time changed.
+var rechecks struct {
+	mu  sync.Mutex
+	ids map[string]string
+}
+
+const maxRechecks = 1000
+
+// Recheck has the scans read the identity of the file at rel again while the
+// index has it as indexed, and asks for one now.
+func Recheck(rel, indexed string) {
+	rechecks.mu.Lock()
+	if rechecks.ids == nil {
+		rechecks.ids = map[string]string{}
+	}
+	_, had := rechecks.ids[rel]
+	added := !had && len(rechecks.ids) < maxRechecks
+	if added {
+		rechecks.ids[rel] = indexed
+	}
+	rechecks.mu.Unlock()
+	if added {
+		Nudge()
+	}
+}
+
+// recheckDue is true while the index has for rel the identity a download
+// found stale.
+func recheckDue(rel, indexed string) bool {
+	rechecks.mu.Lock()
+	defer rechecks.mu.Unlock()
+	stale, ok := rechecks.ids[rel]
+	if ok && stale != indexed {
+		delete(rechecks.ids, rel)
+		return false
+	}
+	return ok
+}
+
+func recheckDone(rel string) {
+	rechecks.mu.Lock()
+	delete(rechecks.ids, rel)
+	rechecks.mu.Unlock()
+}
 
 var lastScan struct {
 	mu      sync.Mutex
@@ -127,6 +185,13 @@ func ScanOnce(ctx context.Context, cfg config.Config, client *http.Client, url s
 	syncLog.mu.Lock()
 	syncLog.lastSkip = ""
 	syncLog.mu.Unlock()
+	logRefused(r.refused)
+
+	if !stillSynced(cfg) {
+		logx.Info("watch", "the folders or the Files switch changed during the scan: not sending what it found")
+		Nudge()
+		return nil
+	}
 
 	if !r.hadIndex {
 		// First run: send the full inventory once for a server baseline; later
@@ -138,12 +203,22 @@ func ScanOnce(ctx context.Context, cfg config.Config, client *http.Client, url s
 			}
 		}
 		sort.Slice(all, func(i, j int) bool { return all[i].Path < all[j].Path })
+		var unavailable []string
+		for _, p := range r.unreadable {
+			if pathRefusal(p) == "" {
+				unavailable = append(unavailable, p)
+			}
+		}
+		if len(unavailable) > maxUnavailable {
+			logx.Warn("watch", "first run: %d folders can't be read, more than a full sync can name (%d); not syncing until fewer are", len(unavailable), maxUnavailable)
+			return nil
+		}
 		if r.skipped > 0 {
 			logx.Warn("watch", "first run: full sync of %d file(s); %d unreadable & skipped (scan %s)", len(all), r.skipped, r.scanTook)
 		} else {
 			logx.Info("watch", "first run: full sync of %d file(s) (scan took %s)", len(all), r.scanTook)
 		}
-		attrs, err := postSync(ctx, client, url, httpx.Auth{ClientID: cfg.ClientID, ClientSecret: cfg.ClientSecret}, syncBody{Mode: "full", Files: all})
+		attrs, err := postSync(ctx, client, url, httpx.Auth{ClientID: cfg.ClientID, ClientSecret: cfg.ClientSecret}, syncBody{Mode: "full", Files: all, Unavailable: unavailable})
 		if err != nil {
 			return err
 		}
@@ -182,10 +257,26 @@ func ScanOnce(ctx context.Context, cfg config.Config, client *http.Client, url s
 	return nil
 }
 
+// stillSynced is false when Files was switched off, or the folders changed,
+// while the scan ran: what it found is for folders no longer synced as they
+// were.
+func stillSynced(cfg config.Config) bool {
+	now := config.LoadOr(cfg)
+	if !now.Effective(config.FeatureFiles) || len(now.Folders) != len(cfg.Folders) {
+		return false
+	}
+	for i, f := range now.Folders {
+		if was := cfg.Folders[i]; f.ID != was.ID || f.Name != was.Name || f.Path != was.Path {
+			return false
+		}
+	}
+	return true
+}
+
 func itemFor(rel string, e entry) fileItem {
 	return fileItem{
 		Path:          rel,
-		Name:          filepath.Base(rel),
+		Name:          path.Base(rel),
 		Size:          e.Size,
 		Filetype:      e.MIME,
 		DeviceFileIno: e.FileID,
@@ -225,7 +316,7 @@ func postSync(ctx context.Context, client *http.Client, url string, auth httpx.A
 	defer res.Body.Close()
 	if res.StatusCode >= 200 && res.StatusCode < 300 {
 		var r syncResp
-		_ = json.NewDecoder(res.Body).Decode(&r) // tolerant — missing/garbage body just yields zero attributions
+		_ = json.NewDecoder(io.LimitReader(res.Body, maxSyncAnswer)).Decode(&r) // tolerant — missing/garbage/oversized body just yields zero attributions
 		logx.Ok("watch", "sync ok (mode=%s, status=%d, took %s, attributions=%d)", body.Mode, res.StatusCode, took, len(r.Files))
 		return r.Files, nil
 	}

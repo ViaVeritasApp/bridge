@@ -2,6 +2,7 @@ package setupui
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"net"
@@ -53,9 +54,21 @@ func sameSiteOK(r *http.Request) bool {
 	return false
 }
 
-// loopback enforces loopback origin only (no CSRF). Used for /api/ping and
-// /api/bye, which just stop this local server and must work via
-// navigator.sendBeacon (which can't set headers).
+// sessionCookie names the cookie the browser the wizard opened gets.
+const sessionCookie = "bridge_setup"
+
+func equal(a, b string) bool {
+	return b != "" && subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+// hasSession reports whether r comes from the browser that traded the key.
+func (s *srv) hasSession(r *http.Request) bool {
+	c, err := r.Cookie(sessionCookie)
+	return err == nil && equal(c.Value, s.session)
+}
+
+// loopback lets through same-site requests from this computer to this
+// server's own host; the handler checks the session itself (/api/bye).
 func (s *srv) loopback(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !isLoopback(r) || !hostAllowed(r) || !sameSiteOK(r) {
@@ -66,16 +79,16 @@ func (s *srv) loopback(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// guard enforces loopback origin + CSRF token on every API call. These run as
-// root, so the gate matters: only the wizard page we served (holding the token)
-// may trigger them.
+// guard lets an API call through only from the page this server handed out:
+// from this computer, with the session cookie and the page's token. These run
+// as root, so the gate matters.
 func (s *srv) guard(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !isLoopback(r) || !hostAllowed(r) || !sameSiteOK(r) {
 			http.Error(w, `{"error":"local access only"}`, http.StatusForbidden)
 			return
 		}
-		if r.Header.Get("X-CSRF") != s.token {
+		if !s.hasSession(r) || !equal(r.Header.Get("X-CSRF"), s.token) {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "invalid session token — reopen the setup page"})
 			return
 		}

@@ -72,7 +72,12 @@ bridge, never a second one:
 - The setup wizard says which of those it is and offers Update, and its done
   screen offers it too once the bridge is paired.
 - A bridge set up beside its program before installs copied themselves keeps
-  working where it is; its next `install` moves its state in.
+  working where it is, on the settings beside it while only administrators can
+  change them. `sudo ./bridge install --migrate-from <that folder>` brings in
+  its pairing, synced folders, file index and certificate. Its remote features,
+  who sessions run as, the logs it shares and its notices start from their
+  defaults, to be chosen again. A folder or a `config.json` another account
+  could change is refused.
 
 macOS keeps background services out of Desktop, Documents, Downloads, iCloud
 Drive and other disks. A synced folder there needs Full Disk Access for
@@ -96,7 +101,10 @@ folder in Files under the name it gives it (its own name, ` 2` when taken):
   from the folder's path. A folder's scan doesn't cross into another disk
   mounted inside it.
 - A folder that can't be read (an unplugged drive, one macOS keeps the service
-  out of) keeps its files in Files as they were, until it is back.
+  out of), or a subfolder of it, keeps its files in Files as they were, until it
+  is back: a full sync names it in `unavailable`.
+- Links aren't followed, and a file with other names (hard links, on macOS and
+  Linux), a pipe or a device isn't synced; the log says which were left out.
 - Renaming one moves its files in Files (the same files); removing one takes its
   files out of Files and changes nothing on the computer. The portal can't do
   either: a synced folder is the bridge's.
@@ -137,8 +145,7 @@ always on.
 
 `sudo ./bridge setup` (or `./bridge`, or a double-click, which ask for the
 password in the terminal first) opens a
-local dashboard in the browser, served on `127.0.0.1` with a per-run CSRF
-token: a setup guide (install, pairing, and folders if wanted) until the bridge is set up,
+local dashboard in the browser, served on `127.0.0.1` to that browser alone: a setup guide (install, pairing, and folders if wanted) until the bridge is set up,
 then what it is doing (the service, files in sync, ViaVeritas's last answer,
 free space, version, secure address, what needs looking at), its folders (add,
 rename and remove them, each with its files and free space) with a preview of
@@ -152,6 +159,18 @@ it isn't installed, then Update, Restart and Uninstall). What it runs goes into
 the bridge's log, marked `[setup]`, where Activity and `bridge logs` show it.
 Headless / SSH installs use the CLI commands.
 
+The address it opens carries a key that works once. The browser trades it for a
+session cookie (`HttpOnly`, `SameSite=Strict`) that the page and every call it
+makes need, each call with the page's token as well; another account on the
+computer that finds the port gets nothing. The address reaches the browser
+through a page written to a folder of the operator's own in the temporary
+folder, never through a command line, which every account can read, and the
+browser opens as the person who started the setup (through sudo, pkexec or the
+macOS password dialog). The terminal prints the address too, for a browser that
+didn't open (a browser installed as a Snap can't read that folder): it works
+once, so another browser needs the setup started again. Closing the page stops
+the server, after any command it started has finished.
+
 ## Commands
 
 `configure`, `install`, `pair`, `uninstall`, `folder add|rename|remove`, `features
@@ -164,9 +183,9 @@ overrides the config location for any command.
 | --- | --- |
 | `folder list\|add\|rename\|remove` | The folders it syncs (see "Folders"). |
 | `configure [flags]` | Write `config.json` and restart the service. |
-| `install [--force]` | Copy the program into the install folder, register and start the service. |
+| `install [--force] [--migrate-from <folder>]` | Copy the program into the install folder, register and start the service (see "Where it lives"). |
 | `version` | Print the program's version. |
-| `pair <code> [--api-url <url>]` | Claim a pairing code and persist the bridge ID/token (API: `https://api.viaveritas.app` unless given). |
+| `pair [code\|-] [--api-url <url>]` | Claim a pairing code and persist the bridge ID/token (API: `https://api.viaveritas.app` unless given). With no code, or `-`, it reads the code from standard input, which keeps it off the command line. Paired with another organization, it drops the telemetry and crash report kept for the one before, clears the file index and starts a new log. |
 | `setup` | Open the guided web wizard. |
 | `restart` | Stop the service and start it again. |
 | `uninstall` | Stop and remove the service (`config.json`, `index.txt`, `logs/` are kept). |
@@ -192,13 +211,14 @@ changes nothing on disk: it only serves files on links the API signed.
 
 | Endpoint | Description |
 | --- | --- |
-| `GET /files?path&expires&user_id&sig[&download=1]` | Streams a file. `sig` is the hex HMAC-SHA256 of `path\|expires\|user_id` keyed by the bridge's `signing_key`, valid until `expires` (Unix seconds, an hour after signing). `download=1` sends it as an attachment. |
+| `GET /files?path&expires&user_id&sig[&download=1]` | Streams a file, over HTTPS only. `sig` is the hex HMAC-SHA256 of `path\|expires\|user_id` keyed by the bridge's `signing_key`; `user_id` is a UUID and `expires` (Unix seconds) at most an hour and a quarter ahead (an hour, and 15 minutes for a slow clock). `download=1` sends it as an attachment, and so is any type a browser would run (HTML, SVG, XML, scripts); every answer carries `Content-Security-Policy: sandbox` and `X-Content-Type-Options: nosniff`. A link, anything but a plain file, a file with other names (hard links, macOS and Linux) and one replaced since it was synced aren't served (a scan starts at once and syncs the new one). |
 | `GET /healthz` | `{"ok":true}` while it listens, and nothing else: anyone on the network can ask. |
 
 CORS reflects only the CRM's origins (`allowed_origin`, kept current by the
 heartbeat) and answers Chrome's Private Network Access preflight for them. With
 a certificate the API serves HTTPS at `https://<lan-ip-dashed>.<subdomain>.<tls_domain>:<port>`,
-which public DNS (opendns) resolves to the LAN IP; without one, plain HTTP.
+which public DNS (opendns) resolves to the LAN IP. Until it has one, it serves
+plain HTTP with `/healthz` alone: downloads need the certificate.
 
 ## Changes from the CRM
 
@@ -269,15 +289,18 @@ that isn't the installed one.
    `{ok}` or `{ok: false, code, message}`).
 2. **When**: only when someone asks, in ViaVeritas or here (the dashboard,
    `bridge updates now`). Nothing updates by itself.
-3. It downloads the checksums, the signature and the archive into
-   `updates/<version>/`, checks the signature and the archive's checksum, makes
+3. It downloads the checksums, the signature and the archive, over https from
+   the release host alone (`github.com`, `*.githubusercontent.com`, redirects
+   included), into `updates/<version>/`, checks the signature and the archive's checksum, makes
    sure the archive is the build of that version for this system, takes the
    program out and runs `version` on it.
 4. It renames the running program to `bridge.previous` (`bridge.previous.exe`),
    puts the new one in its place, and ends with code 3 so the service manager
    starts it again (Windows, launchd and systemd all do).
 5. The new version has two minutes to reach ViaVeritas (a heartbeat or the
-   socket), and two starts: past either, `bridge.previous` goes back and starts.
+   socket), and two starts: past either, `bridge.previous` goes back and starts,
+   if it is still the program the update set aside (its SHA-256 is kept in
+   `update-state.json`, which is read only while it is an administrator's).
 
 `update-state.json` keeps how it stands across the restart; every heartbeat
 says it (`update`), and a change of phase sends one at once. `bridge updates`
@@ -311,6 +334,10 @@ one switch covers both.
   logs it (`[remote]`), and says it on this computer's screen unless switched
   off (`bridge sessions notices off`): a notification on macOS and Linux, a
   message box on Windows. Ending one ends what it started (its process group).
+- The log keeps who opened it, the account it runs as and the stream's id, and
+  for a command only its program's name, never the command line: every account
+  on the computer can read the log. Control characters in names are escaped.
+- Changing who they run as ends every terminal and command open.
 - What a session shows is kept by ViaVeritas for its replay; what is typed
   never is.
 
@@ -346,7 +373,11 @@ filter from ViaVeritas (the same JSON, without `source`) reads it again after a
 where it says, guessed from the words of a plain file's line. A view ends with its
 stream, when its log is taken off the list (`removed`), or after four hours; one it
 can't read now closes as `source_unavailable`, and an id the list doesn't hold is
-refused (`unknown_source`). Four at once. Nothing is kept: ViaVeritas keeps who
+refused (`unknown_source`). A file is read only as a plain file: a link, a file
+with other names (hard links, on macOS and Linux) or a pipe is
+`source_unavailable`, and a pattern's newest match is taken among plain files
+alone. The four hours and the list are watched apart from the reading, so a view
+ViaVeritas stops acknowledging still ends. Four at once. Nothing is kept: ViaVeritas keeps who
 read which log and when, not what it showed.
 
 ## Connections into the network
@@ -364,11 +395,16 @@ what is open. What is dialled is the address the name resolved to here.
   headers stay out. HTTPS is checked against the system's authorities, or, when
   the request gives a pin (`tls_pin`, the certificate's SHA-256), only against it.
   Thirty seconds unless asked, two minutes at most. Four at once.
-- **`tcp`** (`{host, port}`): bytes both ways until either side ends; the
-  address reached goes back as `stream_info`. Four at once.
+- **`tcp`** (`{host, port}`): bytes both ways until either side ends, 30
+  minutes without either sending (`idle`) or four hours in all (`max_time`); the
+  address reached goes back as `stream_info`. The host is a name or an address
+  without a zone, 255 characters at most. Four at once.
+- Neither reaches the bridge's own listeners: the setup page's ports
+  (7700-7799) and the service's control port on this computer's own addresses
+  are refused (`not_allowed`).
 - Failures close with `unreachable` (no answer, or a name that doesn't resolve
   here), `tls` (an untrusted certificate) or `timeout`. The log keeps who asked
-  and where, without a request's query.
+  and where, without a request's query, and how it ended.
 
 ## Telemetry
 
@@ -390,7 +426,8 @@ params, window}`, acked `{ok, window}` or `{ok: false, code, message}`; both
 sides then send `stream_data {id, seq, d}` (base64, at most 32 KiB, numbered in
 order: the bridge reorders what comes early), grant room with `stream_ack {id,
 bytes}` (256 KiB at most unanswered; `reset` frees it all), and end it with
-`stream_close {id, code, message}`. A kind whose feature doesn't run is refused
+`stream_close {id, code, message}`. A chunk over 32 KiB, or data past the
+window (what came early counts), closes the stream (`flow`). A kind whose feature doesn't run is refused
 (`feature_off`, `paused`), at most 8 are open at once, and they all end with the
 socket. Control messages (pongs, answers, acks) always go ahead of stream data.
 The running service lists them for the dashboard and the CLI through
@@ -411,23 +448,33 @@ caught up and stays silent.
 
 ## Build
 
-Requires **Go 1.23+** (pure Go, `CGO_ENABLED=0`).
+Requires **Go 1.25** (pure Go, `CGO_ENABLED=0`). CI runs `go vet`, `govulncheck`
+and the tests with the race detector.
 
 | Target | Description |
 | --- | --- |
 | `make build` | Build a single binary for the current host. |
 | `make build-all` | Cross-compile all platforms into `dist/`. |
 | `make package` | `build-all` plus the shippable archives. |
-| `make install [INSTALL_DIR=…]` | Build and copy the binary (default `/opt/viaveritas/bridge`). |
+| `make install [INSTALL_DIR=…]` | Build and copy the binary (default `/opt/viaveritas/bridge`); on Windows it runs `bridge install`, which secures the folder first. |
 | `make uninstall` / `tidy` / `fmt` / `clean` | As named. |
 
 ## Config & files
 
 `config.json` (`0600`), `index.txt`, `control.json` (`0600`, while the service
 runs), `update-state.json`, `events.jsonl`, `crash.log`, `updates/`,
-`bridge.previous` and `logs/` live in the install folder (see "Where it lives"). On Windows
-the install folder is SYSTEM and Administrators only, set at install and at
-every start of the service. Synced folders should be `0755` — don't
+`bridge.previous` and `logs/` live in the install folder (see "Where it lives").
+Only administrators may change that folder. An install refuses one that is a
+link, a junction or another account's, and each start of the service makes it
+the administrators' again. On Windows the folders above it are secured too, it
+is SYSTEM's and Administrators', others may read only the program, its
+`version` and `logs/`, and each start removes what it finds inside that isn't an administrator's (a
+link, a junction, a file with other names, another account's file), saying so
+in the log. The log folder must be writable by administrators alone
+(`--log-dir`); the log itself is readable by everyone and holds no secrets,
+pairing codes or command lines.
+
+Synced folders should be `0755` — don't
 `chmod 700` it or the file API can't list it. The service writes uploaded files
 `0644` (new dirs `0755`) and never changes the ownership or mode of files already
 in the synced folders.
@@ -444,6 +491,11 @@ The CRM offers the latest release's archives for download through the API
 `bridge_<tag>_<os>_<arch>.tar.gz|zip`: keep the names. A bridge reports its
 version (the build's, never the one in `config.json`) and its architecture in
 its heartbeat, so the CRM says when it is behind and offers its own build.
+
+**Publishing.** The job that signs and publishes runs in the GitHub environment
+`release`, which holds `BRIDGE_UPDATE_SIGNING_KEY` and whose reviewers approve
+each run, and only for a `v*` tag on a commit of `main`. Every action the
+workflows use is pinned to a commit.
 
 **Signing.** The release job signs `SHA256SUMS.txt` with the
 `BRIDGE_UPDATE_SIGNING_KEY` secret (`go run ./tools/sign sign`) and publishes

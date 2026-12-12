@@ -23,6 +23,7 @@ import (
 func init() {
 	pollEvery = 20 * time.Millisecond
 	globEvery = 50 * time.Millisecond
+	listedEvery = 50 * time.Millisecond
 }
 
 // socket stands in for the bridge's socket: it keeps what the streams emit.
@@ -364,6 +365,76 @@ func TestNewerFile(t *testing.T) {
 	}
 	if !noted {
 		t.Fatal("the switch to the newer file wasn't said")
+	}
+}
+
+func TestLinksAreNotRead(t *testing.T) {
+	dir := t.TempDir()
+	secret := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(secret, []byte("password\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	appendTo(t, filepath.Join(dir, "app.log"), "its own line")
+	if err := os.Symlink(secret, filepath.Join(dir, "linked.log")); err != nil {
+		t.Skip("no symlinks here:", err)
+	}
+	sources := []config.LogSource{
+		{ID: "file-1", Name: "Linked", Kind: config.LogFile, Target: filepath.Join(dir, "linked.log")},
+		{ID: "file-2", Name: "Any", Kind: config.LogFile, Target: filepath.Join(dir, "*.log")},
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Link(secret, filepath.Join(dir, "hard.txt")); err == nil {
+			sources = append(sources, config.LogSource{ID: "file-3", Name: "Hard", Kind: config.LogFile, Target: filepath.Join(dir, "hard.txt")})
+		}
+	}
+	future := time.Now().Add(time.Hour)
+	_ = os.Chtimes(secret, future, future)
+	reg, sock, _ := setup(t, sources...)
+
+	for _, src := range sources {
+		if src.ID == "file-2" {
+			continue
+		}
+		if a := open(t, reg, src.ID, map[string]any{"source": src.ID, "follow": false}); !a.OK {
+			t.Fatalf("refused: %+v", a)
+		}
+		if c := sock.await(t, "stream_close", src.ID); c["code"] != CodeSourceUnavailable {
+			t.Errorf("%s: closed %v, sent %v", src.Name, c, sock.lines(src.ID))
+		}
+	}
+	if a := open(t, reg, "file-2", map[string]any{"source": "file-2", "follow": false}); !a.OK {
+		t.Fatalf("refused: %+v", a)
+	}
+	if got := sock.texts(t, "file-2", 1); len(got) != 1 || got[0] != "its own line" {
+		t.Fatalf("the pattern read %q", got)
+	}
+	sock.await(t, "stream_close", "file-2")
+	for _, m := range sock.lines("file-2") {
+		if strings.Contains(fmt.Sprint(m), "password") {
+			t.Fatalf("a linked file was read: %v", m)
+		}
+	}
+}
+
+func TestAStalledViewEndsWhenItsSourceGoes(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "app.log")
+	for i := 0; i < 400; i++ {
+		appendTo(t, path, fmt.Sprintf("line %d %s", i, strings.Repeat("x", 100)))
+	}
+	src := config.LogSource{ID: "file-1", Name: "App", Kind: config.LogFile, Target: path}
+	reg, sock, l := setup(t, src)
+	raw, _ := json.Marshal(map[string]any{"source": "file-1", "lines": 400})
+	// ViaVeritas never acks: the view's first write waits for good.
+	if a := reg.Open(streams.Open{ID: "v1", Kind: "logs", User: streams.User{Name: "Anna"}, Params: raw, Window: 1}); !a.OK {
+		t.Fatalf("refused: %+v", a)
+	}
+	time.Sleep(100 * time.Millisecond)
+	l.mu.Lock()
+	l.cfg.LogSources = nil
+	l.mu.Unlock()
+	if c := sock.await(t, "stream_close", "v1"); c["code"] != CodeRemoved {
+		t.Fatalf("closed %v", c)
 	}
 }
 

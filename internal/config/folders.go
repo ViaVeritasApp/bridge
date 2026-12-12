@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -17,11 +18,13 @@ import (
 // the bridge's folder, and every path the bridge sends starts with it
 // (`/<Name>/Scans/a.pdf`). ID prefixes its files' identities, so they stay
 // unique across disks; it comes from the path, so the same folder added again
-// is the same folder.
+// is the same folder. Real is where Path led when it was added, every link
+// resolved: OpenRoot refuses it once it leads elsewhere.
 type Folder struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	Path string `json:"path"`
+	Real string `json:"real,omitempty"`
 }
 
 // MaxFolders is how many folders one bridge syncs at most.
@@ -54,14 +57,6 @@ func within(path, dir string) bool {
 		dir += string(os.PathSeparator)
 	}
 	return strings.HasPrefix(path, dir)
-}
-
-// real is path with its links resolved, so a folder reached two ways is seen as one.
-func resolvedPath(path string) string {
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		return resolved
-	}
-	return filepath.Clean(path)
 }
 
 // CheckFolderName is nil for a name a folder in Files can take: it is one
@@ -126,19 +121,31 @@ func (c Config) CheckFolder(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	info, err := os.Stat(abs)
+	d, resolved, err := openReal(abs)
 	if err != nil {
-		return "", fmt.Errorf("%s isn't there", abs)
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", fmt.Errorf("%s isn't there", abs)
+		}
+		return "", err
+	}
+	info, err := d.Stat()
+	d.Close()
+	if err != nil {
+		return "", err
 	}
 	if !info.IsDir() {
 		return "", fmt.Errorf("%s isn't a folder", abs)
 	}
-	resolved := resolvedPath(abs)
 	if len(c.Folders) >= MaxFolders {
 		return "", fmt.Errorf("a bridge syncs %d folders at most", MaxFolders)
 	}
 	for _, f := range c.Folders {
-		other := resolvedPath(f.Path)
+		other := f.Real
+		if other == "" {
+			if other, err = realOrMissing(f.Path); err != nil {
+				continue
+			}
+		}
 		switch {
 		case within(resolved, other) && within(other, resolved):
 			return "", fmt.Errorf("%s is synced already, as %q", abs, f.Name)
@@ -148,11 +155,8 @@ func (c Config) CheckFolder(path string) (string, error) {
 			return "", fmt.Errorf("%s holds %q, which is synced already", abs, f.Name)
 		}
 	}
-	for _, own := range []string{InstallDir(), Dir(), c.LogDir()} {
-		own = resolvedPath(own)
-		if within(resolved, own) || within(own, resolved) {
-			return "", fmt.Errorf("%s holds the bridge's own files (%s): choose a folder apart from them", abs, own)
-		}
+	if err := c.apartFromOwn(resolved, info); err != nil {
+		return "", err
 	}
 	return abs, nil
 }
@@ -163,7 +167,11 @@ func (c Config) AddFolder(path, name string) (Config, Folder, error) {
 	if err != nil {
 		return c, Folder{}, err
 	}
-	f := Folder{ID: folderID(abs), Path: abs}
+	real, err := RealPath(abs)
+	if err != nil {
+		return c, Folder{}, err
+	}
+	f := Folder{ID: folderID(abs), Path: abs, Real: real}
 	if name = strings.TrimSpace(name); name == "" {
 		f.Name = defaultFolderName(abs, c.Folders)
 	} else {
@@ -250,11 +258,23 @@ func (c Config) SplitPath(p string) (Folder, string, error) {
 	return Folder{}, "", fmt.Errorf("%w: %q", ErrUnknownFolder, name)
 }
 
-// FolderHolding is the synced folder path is in, or holds, if any.
+// FolderHolding is the synced folder path is in, or holds, if any. A path
+// whose place can't be told is taken as held by the first folder.
 func (c Config) FolderHolding(path string) (Folder, bool) {
-	resolved := resolvedPath(path)
+	if len(c.Folders) == 0 {
+		return Folder{}, false
+	}
+	resolved, err := realOrMissing(path)
+	if err != nil {
+		return c.Folders[0], true
+	}
 	for _, f := range c.Folders {
-		other := resolvedPath(f.Path)
+		other := f.Real
+		if other == "" {
+			if other, err = realOrMissing(f.Path); err != nil {
+				continue
+			}
+		}
 		if within(resolved, other) || within(other, resolved) {
 			return f, true
 		}

@@ -1654,10 +1654,11 @@ function applyLang(){
 }
 
 /* keep-alive: the local setup server stops itself when this page closes (the beacon,
-   else its idle watchdog). /api/ping and /api/bye are loopback-only, without CSRF. */
-fetch('/api/ping',{method:'POST'}).catch(()=>{});
-setInterval(()=>{ fetch('/api/ping',{method:'POST'}).catch(()=>{}); },5000);
-addEventListener('pagehide',()=>{ try{ navigator.sendBeacon('/api/bye'); }catch(e){} });
+   else its idle watchdog). A beacon can't set a header, so it sends the token as its body. */
+const ping=()=>fetch('/api/ping',{method:'POST',headers:{'X-CSRF':CSRF}}).catch(()=>{});
+ping();
+setInterval(ping,5000);
+addEventListener('pagehide',()=>{ try{ navigator.sendBeacon('/api/bye',CSRF); }catch(e){} });
 // Local reads, so cheap: the figures every 10 s, the log every 2 s, while the page shows.
 setInterval(()=>{ if(!document.hidden)refresh(); },10000);
 setInterval(()=>{ if(!document.hidden)pollLogs(); },2000);

@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -17,6 +20,7 @@ import (
 	"bridge/internal/logx"
 	"bridge/internal/pair"
 	"bridge/internal/platform"
+	"bridge/internal/safefs"
 	"bridge/internal/setupui"
 	"bridge/internal/watch"
 )
@@ -26,16 +30,17 @@ func runInstall(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	force, _ := cmd.Flags().GetBool("force")
-	if err := installProgram(force); err != nil {
+	migrateFrom, _ := cmd.Flags().GetString("migrate-from")
+	if err := installProgram(force, migrateFrom); err != nil {
 		return err
 	}
-	if cfg, err := config.Load(); err == nil && cfg.BridgePort == 0 {
-		if err := ensurePort(&cfg); err != nil {
-			return err
+	if _, err := config.Update(func(c *config.Config) error {
+		if c.BridgeID == "" || c.BridgePort != 0 {
+			return config.ErrUnchanged
 		}
-		if err := config.Save(cfg); err != nil {
-			return err
-		}
+		return ensurePort(c)
+	}); err != nil {
+		return err
 	}
 	s, err := service.New(&program{}, svcConfig)
 	if err != nil {
@@ -77,48 +82,55 @@ func runConfigure(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 
-	cfg, _ := config.Load() // Defaults on miss; that's fine for the configure path.
-	// Pristine snapshot for change detection. Config has a slice field
-	// (AllowedOrigin), so compare with reflect.DeepEqual, not ==.
-	before := cfg
+	var before config.Config
+	cfg, err := config.Update(func(cfg *config.Config) error {
+		// Pristine snapshot for change detection. Config has a slice field
+		// (AllowedOrigin), so compare with reflect.DeepEqual, not ==.
+		before = *cfg
 
-	// Bridge HTTP API port: explicit flag wins, else the existing config's
-	// port, else a random free port. The only port the bridge binds.
-	bridgePort, err := selectPort(cmd, "bridge-port", cfg.BridgePort, 6500, 7500, "0.0.0.0", "selected random free bridge port")
+		// Bridge HTTP API port: explicit flag wins, else the existing config's
+		// port, else a random free port. The only port the bridge binds.
+		bridgePort, err := selectPort(cmd, "bridge-port", cfg.BridgePort, 6500, 7500, "0.0.0.0", "selected random free bridge port")
+		if err != nil {
+			return err
+		}
+		cfg.BridgePort = bridgePort
+
+		if cmd.Flags().Changed("scan-interval") {
+			v, _ := cmd.Flags().GetInt("scan-interval")
+			if v < 1 {
+				return fmt.Errorf("--scan-interval must be >= 1 second")
+			}
+			cfg.ScanIntervalSeconds = v
+		}
+		if cmd.Flags().Changed("include-hidden") {
+			v, _ := cmd.Flags().GetBool("include-hidden")
+			cfg.IncludeHidden = v
+		}
+		if cmd.Flags().Changed("log-dir") {
+			v, _ := cmd.Flags().GetString("log-dir")
+			if v = strings.TrimSpace(v); v != "" {
+				abs, aerr := filepath.Abs(v)
+				if aerr != nil {
+					return fmt.Errorf("resolve --log-dir %q: %w", v, aerr)
+				}
+				// Its log would sync with the folder, and change at every scan.
+				if f, ok := cfg.FolderHolding(abs); ok {
+					return fmt.Errorf("--log-dir %s is in %q, which is synced: choose a folder apart from it", abs, f.Name)
+				}
+				// The service writes there as root: only administrators may
+				// change what lies on the way to it.
+				if err := safefs.SecureLogDir(abs); err != nil {
+					return fmt.Errorf("--log-dir %s: %w", abs, err)
+				}
+				cfg.LogDirectory = abs
+			} else {
+				cfg.LogDirectory = "" // reset to default (<exe-dir>/logs)
+			}
+		}
+		return nil
+	})
 	if err != nil {
-		return err
-	}
-	cfg.BridgePort = bridgePort
-
-	if cmd.Flags().Changed("scan-interval") {
-		v, _ := cmd.Flags().GetInt("scan-interval")
-		if v < 1 {
-			return fmt.Errorf("--scan-interval must be >= 1 second")
-		}
-		cfg.ScanIntervalSeconds = v
-	}
-	if cmd.Flags().Changed("include-hidden") {
-		v, _ := cmd.Flags().GetBool("include-hidden")
-		cfg.IncludeHidden = v
-	}
-	if cmd.Flags().Changed("log-dir") {
-		v, _ := cmd.Flags().GetString("log-dir")
-		if v = strings.TrimSpace(v); v != "" {
-			abs, aerr := filepath.Abs(v)
-			if aerr != nil {
-				return fmt.Errorf("resolve --log-dir %q: %w", v, aerr)
-			}
-			// Its log would sync with the folder, and change at every scan.
-			if f, ok := cfg.FolderHolding(abs); ok {
-				return fmt.Errorf("--log-dir %s is in %q, which is synced: choose a folder apart from it", abs, f.Name)
-			}
-			cfg.LogDirectory = abs
-		} else {
-			cfg.LogDirectory = "" // reset to default (<exe-dir>/logs)
-		}
-	}
-
-	if err := config.Save(cfg); err != nil {
 		return err
 	}
 	logx.Ok("bridge", "configured port=%d", cfg.BridgePort)
@@ -170,6 +182,10 @@ func runPair(cmd *cobra.Command, args []string) error {
 	if err := platform.Require("saving the bridge configuration"); err != nil {
 		return err
 	}
+	code, err := pairingCode(cmd, args)
+	if err != nil {
+		return err
+	}
 
 	cfg := config.LoadOrDefaults()
 	// Its address on the network goes with the claim, so it needs a port first.
@@ -179,22 +195,39 @@ func runPair(cmd *cobra.Command, args []string) error {
 
 	urls := pair.GuessLANURLs(cfg)
 
-	claimCfg, err := pair.Claim(apiURL, args[0], urls.BridgeBaseURL)
+	claimCfg, err := pair.Claim(apiURL, code, urls.BridgeBaseURL)
 	if err != nil {
 		return err
 	}
-	cfg.APIBaseURL = claimCfg.APIBaseURL
-	cfg.BridgeID = claimCfg.BridgeID
-	cfg.OrganizationID = claimCfg.OrganizationID
-	cfg.ClientID = claimCfg.ClientID
-	cfg.ClientSecret = claimCfg.ClientSecret
-	cfg.SigningKey = claimCfg.SigningKey
-	cfg.AllowedOrigin = claimCfg.AllowedOrigin
-	// TLS provisioning info — empty until ACME succeeds; the cert arrives
-	// later via heartbeat.
-	cfg.TLSDomain = claimCfg.TLSDomain
-	cfg.Subdomain = claimCfg.Subdomain
-	if err := config.Save(cfg); err != nil {
+
+	// Paired with another organization: what it kept of the one before
+	// (queued telemetry, crash reports, its log, the file index) isn't the new
+	// one's to see. The service holds them, so it stops first.
+	if before := config.LoadOrDefaults(); before.BridgeID != "" && before.OrganizationID != claimCfg.OrganizationID {
+		if err := stopService(); err != nil {
+			return fmt.Errorf("the service must stop before the bridge joins another organization: %w", err)
+		}
+		forgetOrganization(before)
+	}
+
+	cfg, err = config.Update(func(c *config.Config) error {
+		if c.BridgePort == 0 {
+			c.BridgePort = cfg.BridgePort
+		}
+		c.APIBaseURL = claimCfg.APIBaseURL
+		c.BridgeID = claimCfg.BridgeID
+		c.OrganizationID = claimCfg.OrganizationID
+		c.ClientID = claimCfg.ClientID
+		c.ClientSecret = claimCfg.ClientSecret
+		c.SigningKey = claimCfg.SigningKey
+		c.AllowedOrigin = claimCfg.AllowedOrigin
+		// TLS provisioning info — empty until ACME succeeds; the cert arrives
+		// later via heartbeat.
+		c.TLSDomain = claimCfg.TLSDomain
+		c.Subdomain = claimCfg.Subdomain
+		return nil
+	})
+	if err != nil {
 		return err
 	}
 
@@ -215,6 +248,42 @@ func runPair(cmd *cobra.Command, args []string) error {
 		fmt.Printf("HTTPS URL: %s\n", urls.BridgeTLSBaseURL)
 	}
 	return nil
+}
+
+// pairingCode is the code given, or with none or "-", the first line of
+// standard input: the setup page passes it so, keeping it off the command
+// line other accounts can read.
+func pairingCode(cmd *cobra.Command, args []string) (string, error) {
+	if len(args) == 1 && args[0] != "-" {
+		return strings.TrimSpace(args[0]), nil
+	}
+	line, err := bufio.NewReader(io.LimitReader(cmd.InOrStdin(), 256)).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", fmt.Errorf("reading the pairing code: %w", err)
+	}
+	code := strings.TrimSpace(line)
+	if code == "" {
+		return "", errors.New("no pairing code: give it, or write it to standard input")
+	}
+	return code, nil
+}
+
+// forgetOrganization drops what the bridge kept while paired with the
+// organization before: its queued telemetry and crash report, the file index,
+// and its log, moved where the bridge's log source doesn't read.
+func forgetOrganization(before config.Config) {
+	for _, name := range []string{"events.jsonl", "crash.log"} {
+		if err := os.Remove(filepath.Join(config.Dir(), name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			logx.Warn("pair", "could not drop %s: %v", name, err)
+		}
+	}
+	if err := watch.ResetIndex(); err != nil {
+		logx.Warn("pair", "could not clear the file index: %v", err)
+	}
+	if err := logx.RotateFile(before.LogFile()); err != nil {
+		logx.Warn("pair", "could not set the earlier log aside: %v", err)
+	}
+	logx.Info("pair", "joined another organization: the earlier one's telemetry, file index and log are set aside")
 }
 
 func runSetup(_ *cobra.Command, _ []string) error { return launchSetupUI() }
@@ -389,6 +458,7 @@ func runPreview(cmd *cobra.Command, _ []string) error {
 	kv("index_path", watch.IndexPath())
 	kv("indexed", strconv.Itoa(plan.Indexed))
 	kv("skipped", strconv.Itoa(plan.Skipped))
+	kv("left_out", strconv.Itoa(plan.LeftOut))
 	kv("created", strconv.Itoa(plan.Created))
 	kv("modified", strconv.Itoa(plan.Modified))
 	kv("deleted", strconv.Itoa(plan.Deleted))

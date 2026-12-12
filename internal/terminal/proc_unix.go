@@ -10,11 +10,13 @@ import (
 	pty "github.com/aymanbagabas/go-pty"
 )
 
-// prepareTTY gives the account the terminal it will run in, as a login would.
+// prepareTTY gives the account the terminal it will run in, its group left as
+// it is, and keeps everyone else from writing into it.
 func prepareTTY(pt pty.Pty, a *Account) {
 	if a.switchTo {
-		_ = os.Chown(pt.Name(), int(a.UID), int(a.GID))
+		_ = os.Chown(pt.Name(), int(a.UID), -1)
 	}
+	_ = os.Chmod(pt.Name(), 0o600)
 }
 
 // stopProcess ends a process and what it started (its process group): a

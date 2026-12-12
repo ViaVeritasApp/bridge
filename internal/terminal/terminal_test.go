@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"bridge/internal/config"
+	"bridge/internal/logx"
 	"bridge/internal/streams"
 )
 
@@ -196,5 +198,65 @@ func TestRefusals(t *testing.T) {
 	}
 	if a := open(t, reg, "t99", "terminal", nil); a.OK || a.Code != streams.CodeLimit {
 		t.Errorf("one terminal too many: %+v", a)
+	}
+}
+
+// The log, which everyone on the computer reads, says who ran what program as
+// whom, never the command's text.
+func TestTheLogNeverHoldsACommand(t *testing.T) {
+	reg, sock := setup(t)
+	var mu sync.Mutex
+	var lines []string
+	logx.SetSink(func(l string) {
+		mu.Lock()
+		lines = append(lines, l)
+		mu.Unlock()
+	})
+	t.Cleanup(func() { logx.SetSink(nil) })
+	if a := open(t, reg, "c5", "exec", map[string]any{"command": "TOKEN=hunter2 echo hunter2\necho more"}); !a.OK {
+		t.Fatalf("open: %+v", a)
+	}
+	sock.await(t, "stream_close", "c5", 10*time.Second)
+	mu.Lock()
+	defer mu.Unlock()
+	all := strings.Join(lines, "\n")
+	if strings.Contains(all, "hunter2") || !strings.Contains(all, `ran "echo"`) || !strings.Contains(all, "c5") {
+		t.Fatalf("log:\n%s", all)
+	}
+}
+
+func TestEndSessionsEndsTerminalsAndCommands(t *testing.T) {
+	reg, sock := setup(t)
+	if a := open(t, reg, "t30", "terminal", nil); !a.OK {
+		t.Fatalf("open: %+v", a)
+	}
+	if a := open(t, reg, "c30", "exec", map[string]any{"command": "sleep 30"}); !a.OK {
+		t.Fatalf("open: %+v", a)
+	}
+	sock.await(t, "stream_info", "t30", 5*time.Second)
+	EndSessions(reg)
+	for _, id := range []string{"t30", "c30"} {
+		if closed := sock.await(t, "stream_close", id, 5*time.Second); closed["code"] != streams.CodeEnded {
+			t.Errorf("%s closed with %v", id, closed)
+		}
+	}
+}
+
+// A system session's PATH holds no folder another account may change.
+func TestSystemPathLeavesOutOthersFolders(t *testing.T) {
+	mine := t.TempDir()
+	a := &Account{UID: 0, System: true}
+	if a.ownsOrRoot(mine) && os.Geteuid() != 0 {
+		t.Fatal("root's PATH would take a folder of another account")
+	}
+	me := &Account{UID: uint32(os.Geteuid())}
+	if !me.ownsOrRoot(mine) {
+		t.Fatal("the account's own folder was left out")
+	}
+	if err := os.Chmod(mine, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if me.ownsOrRoot(mine) {
+		t.Fatal("a folder anyone may change was kept")
 	}
 }

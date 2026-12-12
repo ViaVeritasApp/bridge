@@ -18,6 +18,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -93,6 +94,7 @@ func (f *fixture) manager(version string, client *http.Client) *Manager {
 	return &Manager{
 		Dir: f.dir, Binary: f.binary(), Running: f.binary(), Version: version, GOOS: "linux", Arch: "amd64",
 		Keys: []ed25519.PublicKey{f.key.Public().(ed25519.PublicKey)}, Client: client,
+		Hosts:   func(host string) bool { return host == "127.0.0.1" },
 		Restart: func() { f.restarted.Add(1) }, ConfirmWithin: time.Second, Events: f.events,
 	}
 }
@@ -212,6 +214,91 @@ func TestRefusals(t *testing.T) {
 	}
 	if got := code(f.manager("v0.1.0", rel.srv.Client()).Now(nil, ByComputer)); got != CodeNoOffer {
 		t.Errorf("no offer known: %s", got)
+	}
+	for _, url := range []string{"http://127.0.0.1/archive", "https://intranet.local/archive", "https://user@127.0.0.1/archive"} {
+		offer := rel.offer
+		offer.URL = url
+		if got := code(f.manager("v0.1.0", rel.srv.Client()).Now(&offer, ByPortal)); got != CodeInvalid {
+			t.Errorf("an archive at %s: %s", url, got)
+		}
+	}
+	release := &Manager{}
+	for url, want := range map[string]bool{
+		"https://github.com/o/r/releases/download/v1.0.0/a.tar.gz": true,
+		"https://objects.githubusercontent.com/x":                  true,
+		"https://GitHub.com/x":                                     true,
+		"https://github.com.example.com/x":                         false,
+		"https://evilgithubusercontent.com/x":                      false,
+		"https://127.0.0.1/x":                                      false,
+		"http://github.com/x":                                      false,
+	} {
+		if got := release.fetchable(url); got != want {
+			t.Errorf("fetchable(%s) = %v", url, got)
+		}
+	}
+}
+
+// A program put in the place of the one set aside never goes back in its place.
+func TestRollbackTakesOnlyTheVersionSetAside(t *testing.T) {
+	f := newFixture(t, "v0.1.0")
+	rel := publish(t, "v0.2.0", "v0.2.0", f.key, false)
+	if err := f.manager("v0.1.0", rel.srv.Client()).Apply(context.Background(), rel.offer, ByPortal); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(previousPath(f.binary()), program("planted"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	next := f.manager("v0.2.0", rel.srv.Client())
+	next.ConfirmWithin = 50 * time.Millisecond
+	next.Resume(context.Background())
+	deadline := time.Now().Add(2 * time.Second)
+	for next.Status().Phase != PhaseFailed && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if f.installed(t) != "v0.2.0" || f.restarted.Load() != 1 {
+		t.Fatalf("installed %s, restarted %d", f.installed(t), f.restarted.Load())
+	}
+	if _, err := os.Stat(previousPath(f.binary())); !os.IsNotExist(err) {
+		t.Fatal("the planted program stayed")
+	}
+}
+
+// A release before this one sets the program aside without a hash of it.
+func TestGoesBackToAVersionSetAsideWithoutAHash(t *testing.T) {
+	for _, open := range []bool{false, true} {
+		if open && runtime.GOOS == "windows" {
+			continue
+		}
+		f := newFixture(t, "v0.1.0")
+		rel := publish(t, "v0.2.0", "v0.2.0", f.key, false)
+		m := f.manager("v0.1.0", rel.srv.Client())
+		if err := m.Apply(context.Background(), rel.offer, ByPortal); err != nil {
+			t.Fatal(err)
+		}
+		m.mu.Lock()
+		m.st.Previous = ""
+		m.save()
+		m.mu.Unlock()
+		if open {
+			if err := os.Chmod(previousPath(f.binary()), 0o777); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		next := f.manager("v0.2.0", rel.srv.Client())
+		next.ConfirmWithin = 50 * time.Millisecond
+		next.Resume(context.Background())
+		deadline := time.Now().Add(2 * time.Second)
+		for next.Status().Phase != PhaseFailed && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		want := "v0.1.0"
+		if open {
+			want = "v0.2.0"
+		}
+		if got := f.installed(t); got != want {
+			t.Errorf("kept program writable by others %v: installed %s, want %s", open, got, want)
+		}
 	}
 }
 

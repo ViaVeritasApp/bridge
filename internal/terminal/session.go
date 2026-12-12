@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -14,6 +15,7 @@ import (
 
 	"bridge/internal/config"
 	"bridge/internal/streams"
+	"bridge/internal/utils"
 )
 
 const (
@@ -37,7 +39,7 @@ var configOf = config.LoadOrDefaults
 // where it reads who they run as and whether the screen says so.
 func Register(reg *streams.Registry, cfg func() config.Config) {
 	configOf = cfg
-	reg.HandleChecked("terminal", config.FeatureTerminal, MaxTerminals, checkAccount, Terminal)
+	reg.HandleChecked("terminal", config.FeatureTerminal, MaxTerminals, checkTerminal, Terminal)
 	reg.HandleChecked("exec", config.FeatureTerminal, MaxCommands, checkCommand, Exec)
 }
 
@@ -59,6 +61,13 @@ func checkAccount(streams.Open) error {
 	}
 	a.Release()
 	return nil
+}
+
+func checkTerminal(o streams.Open) error {
+	if err := ptyAvailable(); err != nil {
+		return err
+	}
+	return checkAccount(o)
 }
 
 func checkCommand(o streams.Open) error {
@@ -99,7 +108,8 @@ func Terminal(s *streams.Stream) error {
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("the shell didn't start: %w", err)
 	}
-	tell(cfg, fmt.Sprintf("%s opened a terminal on this computer, as %s.", who(s.User), acct.Label()))
+	tell(cfg, fmt.Sprintf("%s opened a terminal on this computer, as %s.", who(s.User), acct.Label()),
+		fmt.Sprintf("%s opened a terminal on this computer, as %s (stream %s).", who(s.User), acct.Label(), s.ID))
 
 	var last atomic.Int64
 	touch := func() { last.Store(time.Now().UnixNano()) }
@@ -136,12 +146,19 @@ func Terminal(s *streams.Stream) error {
 			}
 		}
 	}()
+	// A resize never reaches the terminal once it is closed.
+	stopResizing, resized := make(chan struct{}), make(chan struct{})
+	defer func() {
+		close(stopResizing)
+		<-resized
+	}()
 	go func() {
+		defer close(resized)
 		for {
 			select {
 			case size := <-s.Resizes():
 				_ = pt.Resize(clamp(size.Cols, 20, 500, 80), clamp(size.Rows, 5, 200, 24))
-			case <-s.Context().Done():
+			case <-stopResizing:
 				return
 			}
 		}
@@ -178,6 +195,11 @@ func Terminal(s *streams.Stream) error {
 			s.Close(streams.CodeTooLong, "it was open four hours, the longest a terminal stays")
 			return nil
 		case <-tick.C:
+			if configOf().SessionsRunAs() != cfg.SessionsRunAs() {
+				stopProcess(cmd.Process)
+				s.Close(streams.CodeEnded, "this computer changed the account sessions run as")
+				return nil
+			}
 			if time.Since(time.Unix(0, last.Load())) >= Idle {
 				stopProcess(cmd.Process)
 				s.Close(streams.CodeIdle, "nothing happened in it for fifteen minutes")
@@ -216,7 +238,8 @@ func Exec(s *streams.Stream) error {
 		return nil
 	}
 	cmd.WaitDelay = 5 * time.Second
-	tell(cfg, fmt.Sprintf("%s ran a command on this computer, as %s: %s", who(s.User), acct.Label(), firstLine(p.Command)))
+	tell(cfg, fmt.Sprintf("%s ran a command on this computer, as %s: %s", who(s.User), acct.Label(), firstLine(p.Command)),
+		fmt.Sprintf("%s ran %q on this computer, as %s (stream %s).", who(s.User), program(p.Command), acct.Label(), s.ID))
 
 	err = cmd.Run()
 	switch {
@@ -232,13 +255,24 @@ func Exec(s *streams.Stream) error {
 	return nil
 }
 
-// tell says on the screen what was opened, when the computer wants it said; the log says it anyway.
-func tell(cfg config.Config, text string) {
+// tell records what was opened in the log (who, as whom, the stream, never a
+// command's text: everyone on the computer may read the log), and says it on
+// the screen when the computer wants it said.
+func tell(cfg config.Config, notice, record string) {
+	logInfo(record)
 	if cfg.SessionNotices() {
-		announce(text)
-		return
+		announce(notice)
 	}
-	logInfo(text)
+}
+
+// EndSessions ends every terminal and command: each runs as the account it
+// started as, and the computer changed who sessions run as.
+func EndSessions(reg *streams.Registry) {
+	for _, st := range reg.List() {
+		if st.Kind == "terminal" || st.Kind == "exec" {
+			reg.End(st.ID, streams.CodeEnded, "this computer changed the account sessions run as")
+		}
+	}
 }
 
 func clamp(v, lo, hi, fallback int) int {
@@ -248,20 +282,52 @@ func clamp(v, lo, hi, fallback int) int {
 	return max(lo, min(hi, v))
 }
 
+// firstLine is what a notice shows of a command: its first line, cut on a
+// character, and how many lines more it ran.
 func firstLine(s string) string {
-	line, _, _ := strings.Cut(strings.TrimSpace(s), "\n")
-	if len(line) > 120 {
-		line = line[:120] + "…"
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	line := strings.TrimRight(lines[0], "\r")
+	if r := []rune(line); len(r) > 120 {
+		line = string(r[:120]) + "…"
+	}
+	line = utils.Printable(line, false)
+	more := 0
+	for _, l := range lines[1:] {
+		if strings.TrimSpace(l) != "" {
+			more++
+		}
+	}
+	switch {
+	case more == 1:
+		line += " … (+1 line)"
+	case more > 1:
+		line += fmt.Sprintf(" … (+%d lines)", more)
 	}
 	return line
+}
+
+// program is the name of what a command runs: its first word but the
+// variables set for it, never its arguments.
+func program(command string) string {
+	for _, f := range strings.Fields(command) {
+		if strings.Contains(f, "=") {
+			continue
+		}
+		f = path.Base(strings.ReplaceAll(strings.Trim(f, `"'`), `\`, "/"))
+		if r := []rune(f); len(r) > 64 {
+			f = string(r[:64]) + "…"
+		}
+		return utils.Printable(f, false)
+	}
+	return "a command"
 }
 
 func who(u streams.User) string {
 	switch {
 	case u.Name != "":
-		return u.Name
+		return utils.Printable(u.Name, false)
 	case u.Email != "":
-		return u.Email
+		return utils.Printable(u.Email, false)
 	}
 	return "Someone in ViaVeritas"
 }

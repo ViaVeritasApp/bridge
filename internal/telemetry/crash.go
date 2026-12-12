@@ -46,34 +46,76 @@ func (s *Store) End(dir, reason string) {
 	}
 }
 
-// A path on the computer: absolute on Unix or Windows, or a share.
-var pathPattern = regexp.MustCompile(`(?:[A-Za-z]:[\\/]|\\\\|/)(?:[^\s"'<>|*?:\\/]+[\\/])+[^\s"'<>|*?:\\/]*`)
+// goSource ends the path of a Go source file, as a trace names it.
+var goSource = regexp.MustCompile(`\.go(?:$|[:\s])`)
 
 // Redact takes the paths of the computer out of a text: a Go source file keeps
 // its package folder and name (where in the bridge it happened), anything else
-// becomes <path>. An address on the web stays.
+// becomes <path>. A path may hold spaces, so it runs to what ends one in a
+// message (": ", a quote, the end of the line). An address on the web stays.
 func Redact(text string) string {
 	var out strings.Builder
-	last := 0
-	for _, m := range pathPattern.FindAllStringIndex(text, -1) {
-		start, end := m[0], m[1]
-		// "https://host/x" is the path of an address, and "bridge/internal/x.go" a
-		// relative one: only a path that starts a word is the computer's.
-		if start > 0 && inWord(text[start-1]) {
+	for i := 0; i < len(text); {
+		n := pathAt(text, i)
+		if n == 0 {
+			out.WriteByte(text[i])
+			i++
 			continue
 		}
-		out.WriteString(text[last:start])
-		out.WriteString(redactPath(text[start:end]))
-		last = end
+		end := pathEnd(text, i+n)
+		if loc := goSource.FindStringIndex(text[i:end]); loc != nil {
+			out.WriteString(redactGo(text[i : i+loc[0]+3]))
+			i += loc[0] + 3
+			continue
+		}
+		out.WriteString("<path>")
+		i = end
 	}
-	out.WriteString(text[last:])
 	return out.String()
 }
 
-func redactPath(p string) string {
-	if !strings.HasSuffix(p, ".go") {
-		return "<path>"
+// pathAt is the length of what starts a path of the computer at i (a drive, a
+// share, a slash), or 0. "https://host/x" is the path of an address, and
+// "bridge/internal/x.go" a relative one: only a path that starts a word is the
+// computer's.
+func pathAt(text string, i int) int {
+	if i > 0 && inWord(text[i-1]) {
+		return 0
 	}
+	next := func(j int) bool { return j < len(text) && !endsPath(text, j) && text[j] != ' ' }
+	c := text[i]
+	switch {
+	case isLetter(c) && i+2 < len(text) && text[i+1] == ':' && isSep(text[i+2]):
+		return 3
+	case c == '/' && i > 0 && text[i-1] == ':' && i+1 < len(text) && text[i+1] == '/':
+		return 0
+	case isSep(c) && next(i+1):
+		return 1
+	}
+	return 0
+}
+
+// pathEnd is where the path from i ends.
+func pathEnd(text string, i int) int {
+	for ; i < len(text) && !endsPath(text, i); i++ {
+	}
+	return i
+}
+
+func endsPath(text string, i int) bool {
+	switch text[i] {
+	case '\n', '\r', '\t', '"', '\'', '`', '<', '>', '|', '*', '?':
+		return true
+	case ':':
+		return i+1 == len(text) || text[i+1] == ' '
+	}
+	return false
+}
+
+func isSep(c byte) bool    { return c == '/' || c == '\\' }
+func isLetter(c byte) bool { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+
+func redactGo(p string) string {
 	parts := strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' })
 	if len(parts) > 2 {
 		parts = parts[len(parts)-2:]
@@ -82,6 +124,6 @@ func redactPath(p string) string {
 }
 
 func inWord(c byte) bool {
-	return c == ':' || c == '/' || c == '\\' || c == '.' || c == '_' || c == '-' ||
+	return c == '/' || c == '\\' || c == '.' || c == '_' || c == '-' ||
 		(c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
 }

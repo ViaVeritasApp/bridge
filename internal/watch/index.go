@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"bridge/internal/config"
 	"bridge/internal/logx"
@@ -32,8 +33,10 @@ type index struct {
 
 // indexHeader is the file's first line. Writers emit the current version;
 // loadIndex also accepts the previous version for in-place upgrade.
-//   v2 line: size,mod,fileID,mime,path            (5 columns)
-//   v3 line: size,mod,fileID,mime,apiFileId,path  (6 columns)
+//
+//	v2 line: size,mod,fileID,mime,path            (5 columns)
+//	v3 line: size,mod,fileID,mime,apiFileId,path  (6 columns)
+//
 // Path stays last in both because it may contain commas.
 const (
 	indexHeader   = "bridge index v3"
@@ -46,17 +49,46 @@ func indexPath() string { return filepath.Join(config.Dir(), "index.txt") }
 // `status` output and diagnostics).
 func IndexPath() string { return indexPath() }
 
-// loadIndex parses index.txt. A missing file, bad header, or malformed line
-// yields an empty index and false (a first run). Both v3 (6 cols) and v2 (5
-// cols, apiFileId → "") headers are accepted for a silent in-place upgrade;
-// the first saveIndex after upgrade rewrites as v3.
+// parsed is index.txt as it was last read, kept while the file is the same:
+// a download reads it without parsing it again.
+var parsed struct {
+	mu   sync.Mutex
+	path string
+	info os.FileInfo
+	idx  index
+	ok   bool
+}
+
+// loadIndex is index.txt, as parseIndex reads it, read again only once the
+// file changed. Its map is shared: callers never change it.
 func loadIndex() (index, bool) {
-	idx := index{Files: map[string]entry{}}
-	f, err := os.Open(indexPath())
+	p := indexPath()
+	f, err := os.Open(p)
 	if err != nil {
-		return idx, false
+		return index{Files: map[string]entry{}}, false
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return index{Files: map[string]entry{}}, false
+	}
+	parsed.mu.Lock()
+	defer parsed.mu.Unlock()
+	if parsed.info != nil && parsed.path == p && os.SameFile(parsed.info, info) &&
+		parsed.info.ModTime().Equal(info.ModTime()) && parsed.info.Size() == info.Size() {
+		return parsed.idx, parsed.ok
+	}
+	idx, ok := parseIndex(f)
+	parsed.path, parsed.info, parsed.idx, parsed.ok = p, info, idx, ok
+	return idx, ok
+}
+
+// parseIndex parses index.txt. A bad header, or malformed line yields an
+// empty index and false (a first run). Both v3 (6 cols) and v2 (5 cols,
+// apiFileId → "") headers are accepted for a silent in-place upgrade; the
+// first saveIndex after upgrade rewrites as v3.
+func parseIndex(f *os.File) (index, bool) {
+	idx := index{Files: map[string]entry{}}
 
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024) // tolerate long path lines
@@ -111,7 +143,7 @@ func loadIndex() (index, bool) {
 // saveIndex writes index.txt atomically (temp + rename) so a crash mid-write
 // never leaves a half-written index. The header is always written, even empty.
 func saveIndex(idx index) error {
-	if err := os.MkdirAll(config.Dir(), 0o700); err != nil {
+	if err := config.EnsureDir(); err != nil {
 		return err
 	}
 	paths := make([]string, 0, len(idx.Files))
@@ -160,4 +192,17 @@ func LookupIndex(relPath string) (deviceFileIno, mime, apiFileID string, size in
 		return "", "", "", 0, 0, false
 	}
 	return e.FileID, e.MIME, e.APIFileID, e.Size, e.ModUnix, true
+}
+
+// IndexHolds is true when index.txt holds a file inside the folder dir, a
+// path as Files has it (`/Scans/2026`).
+func IndexHolds(dir string) bool {
+	idx, _ := loadIndex()
+	prefix := dir + "/"
+	for p := range idx.Files {
+		if strings.HasPrefix(p, prefix) {
+			return true
+		}
+	}
+	return false
 }

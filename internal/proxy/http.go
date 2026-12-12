@@ -112,9 +112,12 @@ func HTTP(s *streams.Stream) error {
 	}
 	ctx, cancel := context.WithTimeout(s.Context(), timeout)
 	defer cancel()
+	method := strings.ToUpper(p.Method)
+	logInfo("sending %s %q for %s (stream %s)", method, redacted(u), who(s.User), s.ID)
 
 	ips, err := resolve(ctx, host)
 	if err != nil {
+		logInfo("%s %q for %s: %v", method, redacted(u), who(s.User), err)
 		refuse(s, err)
 		return nil
 	}
@@ -141,8 +144,9 @@ func HTTP(s *streams.Stream) error {
 	if p.BodyBytes > 0 {
 		body = io.LimitReader(s, p.BodyBytes)
 	}
-	req, err := http.NewRequestWithContext(ctx, strings.ToUpper(p.Method), u.String(), body)
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
 	if err != nil {
+		logInfo("%s %q for %s: %v", method, redacted(u), who(s.User), err)
 		refuse(s, err)
 		return nil
 	}
@@ -156,6 +160,7 @@ func HTTP(s *streams.Stream) error {
 	resp, err := client.Do(req)
 	if err != nil {
 		code, message := classify(err, ctx)
+		logInfo("%s %q for %s: %s, %s", method, redacted(u), who(s.User), code, message)
 		s.Close(code, message)
 		return nil
 	}
@@ -169,10 +174,11 @@ func HTTP(s *streams.Stream) error {
 	}
 	line, _ := json.Marshal(head)
 	if _, err := s.Write(append(line, '\n')); err != nil {
+		logInfo("%s %q for %s: %d, ended before its answer went back", req.Method, redacted(u), who(s.User), resp.StatusCode)
 		return nil
 	}
 	n, err := io.Copy(s, resp.Body)
-	logInfo("%s %s for %s: %d, %d bytes in %s", req.Method, redacted(u), who(s.User), resp.StatusCode, n, time.Since(started).Round(time.Millisecond))
+	logInfo("%s %q for %s: %d, %d bytes in %s", req.Method, redacted(u), who(s.User), resp.StatusCode, n, time.Since(started).Round(time.Millisecond))
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		s.Close(CodeTimeout, fmt.Sprintf("its answer took longer than %s", timeout))
 	}

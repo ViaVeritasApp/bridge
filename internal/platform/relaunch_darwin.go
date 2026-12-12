@@ -5,6 +5,7 @@ package platform
 import (
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 )
 
@@ -27,8 +28,9 @@ func appleEscape(s string) string {
 // `do shell script` spawns): shell-quote for sh, prepend the loop-guard env
 // assignment *inside* the command (`do shell script` doesn't inherit
 // osascript's environment), then AppleScript-escape the whole command.
+// SUDO_UID names who asked, as sudo does, so the browser opens as them.
 func (osImpl) Relaunch(exe string) error {
-	inner := envElevated + "=1 " + shellQuote(exe) + " setup"
+	inner := "SUDO_UID=" + strconv.Itoa(os.Getuid()) + " " + envElevated + "=1 " + shellQuote(exe) + " setup"
 	script := `do shell script "` + appleEscape(inner) + `" with administrator privileges`
 
 	cmd := exec.Command("osascript", "-e", script)

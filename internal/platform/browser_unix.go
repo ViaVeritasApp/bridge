@@ -39,26 +39,35 @@ func (osImpl) OpenBrowser(url string) {
 // more; Linux allows 65536.
 var maxGroups = map[string]int{"darwin": 16}
 
-// asInvoker has cmd run as the person who ran this root process through sudo
-// (SUDO_UID) or pkexec (PKEXEC_UID), with their home; unchanged otherwise.
-func asInvoker(cmd *exec.Cmd) {
+// invoker is the person who ran this root process through sudo (SUDO_UID) or
+// pkexec (PKEXEC_UID), or false when it runs as itself.
+func invoker() (u *user.User, uid, gid uint32, ok bool) {
 	if os.Geteuid() != 0 {
-		return
+		return nil, 0, 0, false
 	}
 	id := os.Getenv("SUDO_UID")
 	if id == "" {
 		id = os.Getenv("PKEXEC_UID")
 	}
 	if id == "" || id == "0" {
-		return
+		return nil, 0, 0, false
 	}
 	u, err := user.LookupId(id)
 	if err != nil {
-		return
+		return nil, 0, 0, false
 	}
-	uid, err1 := strconv.ParseUint(u.Uid, 10, 32)
-	gid, err2 := strconv.ParseUint(u.Gid, 10, 32)
+	uid64, err1 := strconv.ParseUint(u.Uid, 10, 32)
+	gid64, err2 := strconv.ParseUint(u.Gid, 10, 32)
 	if err1 != nil || err2 != nil {
+		return nil, 0, 0, false
+	}
+	return u, uint32(uid64), uint32(gid64), true
+}
+
+// asInvoker has cmd run as the invoker, with their home; unchanged otherwise.
+func asInvoker(cmd *exec.Cmd) {
+	u, uid, gid, ok := invoker()
+	if !ok {
 		return
 	}
 	var groups []uint32
@@ -72,8 +81,27 @@ func asInvoker(cmd *exec.Cmd) {
 	if m := maxGroups[runtime.GOOS]; m > 0 && len(groups) > m {
 		groups = groups[:m]
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: groups}}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uid, Gid: gid, Groups: groups}}
 	cmd.Env = append(os.Environ(), "HOME="+u.HomeDir, "USER="+u.Username, "LOGNAME="+u.Username)
+}
+
+// InvokerTempDir is a temporary folder the browser OpenBrowser starts can
+// reach: the shared one when this runs as root for someone, since root's own
+// is closed to them.
+func InvokerTempDir() string {
+	if _, _, _, ok := invoker(); ok {
+		return "/tmp"
+	}
+	return os.TempDir()
+}
+
+// GiveToInvoker makes path the invoker's, so the browser OpenBrowser starts
+// can read it; nothing changes when this runs as itself.
+func GiveToInvoker(path string) error {
+	if _, uid, gid, ok := invoker(); ok {
+		return os.Lchown(path, int(uid), int(gid))
+	}
+	return nil
 }
 
 // FilesystemRoot is "/" on macOS/Linux — the single folder-browser root.

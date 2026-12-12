@@ -1,7 +1,8 @@
 // Package commands carries out the changes the API sends on the bridge's
 // socket: moving, renaming and deleting what it synced. The API has checked the
-// member's access to every file first; here each path is held to the data
-// root and nothing is overwritten. index.txt is left as it was: the scan that
+// member's access to every file first; here each path must be one the scan
+// synced, everything is done through its synced folder's root (so no link
+// leads out of it) and nothing is overwritten. index.txt is left as it was: the scan that
 // follows at once finds the change and syncs it, so Files catches up even when
 // the API never got the answer (it gave up waiting, or the socket dropped).
 // When it did get it and changed Files already, that sync changes nothing.
@@ -13,6 +14,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -20,6 +22,7 @@ import (
 	"bridge/internal/config"
 	"bridge/internal/files"
 	"bridge/internal/logx"
+	"bridge/internal/utils"
 	"bridge/internal/watch"
 )
 
@@ -156,14 +159,17 @@ func run(cfg config.Config, cmd Command) Result {
 
 func move(cfg config.Config, m Move) Item {
 	item := Item{Path: m.From}
-	fromFolder, fromRoot, from, err := files.Locate(cfg, m.From)
+	if !utils.CleanPath(m.From) || !utils.CleanPath(m.To) {
+		return fail(item, errInvalid, errors.New("not a path as Files writes them"))
+	}
+	fromFolder, fromInner, err := cfg.SplitPath(m.From)
 	if errors.Is(err, config.ErrUnknownFolder) {
 		return fail(item, errNotFound, err)
 	}
 	if err != nil {
 		return fail(item, errInvalid, err)
 	}
-	toFolder, toRoot, to, err := files.Locate(cfg, m.To)
+	toFolder, toInner, err := cfg.SplitPath(m.To)
 	if err != nil {
 		return fail(item, errInvalid, fmt.Errorf("outside the synced folders: %w", err))
 	}
@@ -171,10 +177,10 @@ func move(cfg config.Config, m Move) Item {
 	if fromFolder.ID != toFolder.ID {
 		return fail(item, errInvalid, fmt.Errorf("it stays in %q: a file doesn't move to another synced folder", fromFolder.Name))
 	}
-	if from == fromRoot || to == toRoot {
+	if fromInner == "/" || toInner == "/" {
 		return fail(item, errInvalid, errors.New("a synced folder is renamed or removed in the bridge itself"))
 	}
-	if m.Dir && strings.HasPrefix(to+string(os.PathSeparator), from+string(os.PathSeparator)) {
+	if m.Dir && strings.HasPrefix(foldCase(m.To)+"/", foldCase(m.From)+"/") {
 		return fail(item, errInvalid, errors.New("a folder cannot move into itself"))
 	}
 	// The scan leaves out names that start with a dot: what moved under one would
@@ -182,8 +188,22 @@ func move(cfg config.Config, m Move) Item {
 	if !cfg.IncludeHidden && hidden(m.To) {
 		return fail(item, errInvalid, errors.New("names starting with a dot aren't synced"))
 	}
+	if err := nameAllowed(toInner); err != nil {
+		return fail(item, errInvalid, err)
+	}
+	// Only what the scan synced is moved, as it synced it.
+	if m.Dir && !watch.IndexHolds(m.From) || !m.Dir && !indexed(m.From) {
+		return fail(item, errNotFound, errors.New("it isn't among the synced files"))
+	}
 
-	info, err := os.Lstat(from)
+	place, err := files.Open(cfg, m.From)
+	if err != nil {
+		return fail(item, errFailed, err)
+	}
+	defer place.Close()
+	root, from, to := place.Root, place.Inner, filepath.FromSlash(strings.TrimPrefix(toInner, "/"))
+
+	info, err := root.Lstat(from)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return fail(item, errNotFound, err)
@@ -196,7 +216,7 @@ func move(cfg config.Config, m Move) Item {
 
 	// A name that differs only in case is the same entry on a case-insensitive
 	// disk (macOS, Windows): renaming it is allowed.
-	if existing, err := os.Lstat(to); err == nil {
+	if existing, err := root.Lstat(to); err == nil {
 		if !os.SameFile(info, existing) {
 			return fail(item, errExists, errors.New("something by that name is there already"))
 		}
@@ -204,10 +224,12 @@ func move(cfg config.Config, m Move) Item {
 		return fail(item, errFailed, err)
 	}
 
-	if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
-		return fail(item, errFailed, err)
+	if dir := filepath.Dir(to); dir != "." {
+		if err := root.MkdirAll(dir, 0o755); err != nil {
+			return fail(item, errFailed, err)
+		}
 	}
-	if err := os.Rename(from, to); err != nil {
+	if err := root.Rename(from, to); err != nil {
 		return fail(item, errFailed, err)
 	}
 	item.OK = true
@@ -216,17 +238,31 @@ func move(cfg config.Config, m Move) Item {
 
 func remove(cfg config.Config, rel string) Item {
 	item := Item{Path: rel}
-	_, root, abs, err := files.Locate(cfg, rel)
+	if !utils.CleanPath(rel) {
+		return fail(item, errInvalid, errors.New("not a path as Files writes them"))
+	}
+	_, inner, err := cfg.SplitPath(rel)
 	if errors.Is(err, config.ErrUnknownFolder) {
 		return fail(item, errNotFound, err)
 	}
 	if err != nil {
 		return fail(item, errInvalid, err)
 	}
-	if abs == root {
+	if inner == "/" {
 		return fail(item, errInvalid, errors.New("a synced folder is removed in the bridge itself"))
 	}
-	info, err := os.Lstat(abs)
+	if !indexed(rel) {
+		if watch.IndexHolds(rel) {
+			return fail(item, errInvalid, errors.New("only files are deleted"))
+		}
+		return fail(item, errNotFound, errors.New("it isn't among the synced files"))
+	}
+	place, err := files.Open(cfg, rel)
+	if err != nil {
+		return fail(item, errFailed, err)
+	}
+	defer place.Close()
+	info, err := place.Root.Lstat(place.Inner)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return fail(item, errNotFound, err)
@@ -236,7 +272,7 @@ func remove(cfg config.Config, rel string) Item {
 	if !info.Mode().IsRegular() {
 		return fail(item, errInvalid, errors.New("only files are deleted"))
 	}
-	if err := os.Remove(abs); err != nil {
+	if err := removeFile(place.Root, place.Inner); err != nil {
 		return fail(item, errFailed, err)
 	}
 	item.OK = true
@@ -247,21 +283,51 @@ func remove(cfg config.Config, rel string) Item {
 // rel too, never a synced folder itself. A folder still holding anything (a
 // hidden or unsynced file) stays.
 func prune(cfg config.Config, rel string) {
-	_, root, abs, err := files.Locate(cfg, rel)
-	if err != nil || abs == root {
+	place, err := files.Open(cfg, rel)
+	if err != nil {
+		return
+	}
+	defer place.Close()
+	if place.Inner == "." {
 		return
 	}
 	var dirs []string
-	_ = filepath.WalkDir(abs, func(p string, d fs.DirEntry, err error) error {
-		if err == nil && d.IsDir() {
-			dirs = append(dirs, p)
+	var walk func(at string)
+	walk = func(at string) {
+		if info, err := place.Root.Lstat(at); err != nil || !info.IsDir() {
+			return
 		}
-		return nil
-	})
+		d, err := place.Root.Open(at)
+		if err != nil {
+			return
+		}
+		entries, _ := d.ReadDir(-1)
+		d.Close()
+		dirs = append(dirs, at)
+		for _, e := range entries {
+			if e.IsDir() {
+				walk(filepath.Join(at, e.Name()))
+			}
+		}
+	}
+	walk(place.Inner)
 	sort.Slice(dirs, func(i, j int) bool { return len(dirs[i]) > len(dirs[j]) })
 	for _, d := range dirs {
-		_ = os.Remove(d) // fails on a folder that isn't empty, which stays
+		_ = removeEmptyDir(place.Root, d) // fails on a folder that isn't empty, which stays
 	}
+}
+
+func indexed(rel string) bool {
+	_, _, _, _, _, ok := watch.LookupIndex(rel)
+	return ok
+}
+
+// foldCase is p as a disk that ignores case compares it.
+func foldCase(p string) string {
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		return strings.ToLower(p)
+	}
+	return p
 }
 
 func targets(cmd Command) []string {

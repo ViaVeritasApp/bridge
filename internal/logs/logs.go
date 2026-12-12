@@ -49,7 +49,10 @@ const (
 	flushBytes = 16 << 10
 )
 
-var configOf = config.LoadOrDefaults
+var (
+	configOf    = config.LoadOrDefaults
+	listedEvery = 2 * time.Second
+)
 
 // Register offers log views on reg; cfg is where the list of sources is read.
 func Register(reg *streams.Registry, cfg func() config.Config) {
@@ -182,10 +185,28 @@ func View(s *streams.Stream) error {
 		}
 	}()
 
-	longest := time.NewTimer(MaxTime)
-	defer longest.Stop()
-	listed := time.NewTicker(2 * time.Second)
-	defer listed.Stop()
+	// Watched apart from the reading, which waits while ViaVeritas holds back
+	// its acks: closing the stream ends that wait.
+	go func() {
+		longest := time.NewTimer(MaxTime)
+		defer longest.Stop()
+		listed := time.NewTicker(listedEvery)
+		defer listed.Stop()
+		for {
+			select {
+			case <-s.Context().Done():
+				return
+			case <-longest.C:
+				s.Close(streams.CodeTooLong, "a log view stays open four hours at most")
+				return
+			case <-listed.C:
+				if _, ok := configOf().LogSourceByID(src.ID); !ok {
+					s.Close(CodeRemoved, "its computer stopped sharing this log")
+					return
+				}
+			}
+		}
+	}()
 
 	for first := true; ; first = false {
 		ctx, cancel := context.WithCancel(s.Context())
@@ -235,16 +256,6 @@ func View(s *streams.Stream) error {
 				p = next
 				out.add(map[string]bool{"reset": true})
 				break waiting
-			case <-listed.C:
-				if _, ok := configOf().LogSourceByID(src.ID); !ok {
-					stop()
-					s.Close(CodeRemoved, "its computer stopped sharing this log")
-					return nil
-				}
-			case <-longest.C:
-				stop()
-				s.Close(streams.CodeTooLong, "a log view stays open four hours at most")
-				return nil
 			case <-s.Context().Done():
 				cancel()
 				<-done

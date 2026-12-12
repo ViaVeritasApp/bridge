@@ -37,12 +37,19 @@ build:
 	go build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN_OUT) $(PKG)
 
 # Build and place the binary in INSTALL_DIR (e.g. /opt/bridge). Creating
-# /opt typically needs root: `sudo make install`.
+# /opt typically needs root: `sudo make install`. On Windows the program
+# installs itself (from an elevated prompt), so C:\opt and the folders in it
+# are the administrators' before it is copied there.
 install: build
+ifeq ($(OS),Windows_NT)
+	./$(BIN_OUT) install
+	@echo "Next: $(INSTALL_DIR)/$(BIN_OUT) pair <code>, from an elevated prompt"
+else
 	mkdir -p "$(INSTALL_DIR)"
 	cp "$(BIN_OUT)" "$(INSTALL_DIR)/$(BIN_OUT)"
 	@echo "Installed $(BIN_OUT) to $(INSTALL_DIR)"
 	@echo "Next: sudo $(INSTALL_DIR)/$(BIN_OUT) (setup), or sudo $(INSTALL_DIR)/$(BIN_OUT) install && sudo $(INSTALL_DIR)/$(BIN_OUT) pair <code>"
+endif
 
 uninstall:
 	rm -f "$(INSTALL_DIR)/$(BIN_OUT)"

@@ -1,29 +1,40 @@
 package config
 
 import (
-	"context"
+	"io"
 	"os"
-	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
+
+	"bridge/internal/safefs"
+	"bridge/internal/utils"
 )
 
-// InstalledVersion asks the installed program for its version: "" when there
-// is none, or it can't say (one from before `version` existed).
+// versionFile holds the installed program's version, written by the install
+// and by the service as it starts, in the folder only administrators change.
+func versionFile() string { return filepath.Join(InstallDir(), "version") }
+
+// InstalledVersion is the installed program's version as its install wrote
+// it: "" when there is none, or it wasn't written (an install from before),
+// or the file isn't an administrator's. The program itself is never run to ask.
 func InstalledVersion() string {
-	path := InstalledBinary()
-	if _, err := os.Stat(path); err != nil {
+	if _, err := os.Stat(InstalledBinary()); err != nil || !safefs.Trusted(versionFile()) {
 		return ""
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, path, "version").Output()
+	f, _, err := safefs.OpenRead(versionFile())
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(string(out))
+	defer f.Close()
+	b, _ := io.ReadAll(io.LimitReader(f, 128))
+	return strings.TrimSpace(string(b))
+}
+
+// WriteInstalledVersion records v as the installed program's version.
+func WriteInstalledVersion(v string) error {
+	return utils.AtomicWrite(versionFile(), []byte(v+"\n"), 0o644)
 }
 
 var releaseVersion = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)$`)

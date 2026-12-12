@@ -231,6 +231,13 @@ func (b *Buffer) Return(samples []Sample) {
 	}
 }
 
+// Clear drops every sample that waits.
+func (b *Buffer) Clear() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.pending = nil
+}
+
 // Len is how many wait.
 func (b *Buffer) Len() int {
 	b.mu.Lock()

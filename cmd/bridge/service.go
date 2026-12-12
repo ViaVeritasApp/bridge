@@ -24,6 +24,7 @@ import (
 	"bridge/internal/logx"
 	"bridge/internal/platform"
 	"bridge/internal/proxy"
+	"bridge/internal/safefs"
 	"bridge/internal/selfupdate"
 	"bridge/internal/streams"
 	"bridge/internal/telemetry"
@@ -144,24 +145,30 @@ func (p *program) runForever(ctx context.Context) {
 	// 022 umask so uploads under the data root land 0644 / dirs 0755 —
 	// root-owned but clinic-readable, not locked down by an inherited umask.
 	platform.Current().SetServiceUmask()
-	if config.Dir() == config.InstallDir() {
-		if err := platform.Current().HardenDir(config.InstallDir()); err != nil {
-			logx.Warn("bridge", "could not keep other users out of %s: %v", config.InstallDir(), err)
-		}
-	}
 
 	cfg, ok := waitForPairing(ctx)
 	if !ok {
 		return
 	}
 	logx.Ok("config", "loaded from %s", config.Path())
-	// A bridge paired before it had a port serves nothing on the network.
-	if cfg.BridgePort == 0 {
-		if err := ensurePort(&cfg); err == nil {
-			if serr := config.Save(cfg); serr != nil {
-				logx.Warn("config", "could not keep its port: %v", serr)
+	// A bridge paired before it had a port serves nothing on the network, and
+	// one whose folders were added before it kept where each really is learns it.
+	if updated, err := config.Update(func(c *config.Config) error {
+		next, changed := c.WithRealPaths()
+		if next.BridgePort == 0 {
+			if err := ensurePort(&next); err == nil {
+				changed = true
 			}
 		}
+		if !changed {
+			return config.ErrUnchanged
+		}
+		*c = next
+		return nil
+	}); err != nil {
+		logx.Warn("config", "could not keep its port and where its folders are: %v", err)
+	} else {
+		cfg = updated
 	}
 	logx.Info("config", "bridgeID=%s api=%s bridgeAddr=%s folders=%d version=%s",
 		cfg.BridgeID, cfg.APIBaseURL, cfg.BridgeAddr(), len(cfg.Folders), cfg.Version)
@@ -175,6 +182,9 @@ func (p *program) runForever(ctx context.Context) {
 	live.OnChange(func(old, next config.Config) {
 		if !reflect.DeepEqual(old.Folders, next.Folders) || old.Effective(config.FeatureFiles) != next.Effective(config.FeatureFiles) {
 			watch.Nudge()
+		}
+		if old.SessionsRunAs() != next.SessionsRunAs() {
+			terminal.EndSessions(streams.Default)
 		}
 		if config.SwitchesChanged(old, next) || !reflect.DeepEqual(old.Folders, next.Folders) ||
 			old.SessionsRunAs() != next.SessionsRunAs() || old.SessionNotices() != next.SessionNotices() ||
@@ -404,6 +414,8 @@ func sendEvents(ctx context.Context, events []telemetry.Event) error {
 // service loop (program.Start/Stop). Invoked by the hidden `service`
 // subcommand, and by the no-arg fallback for older installs.
 func runServiceProcess() error {
+	config.SetServiceProcess()
+	notes, herr := secureOwnFolders()
 	// Service stdout is discarded (macOS) or uncaptured (Windows), so tee logs
 	// to a rotating file the `logs` command can tail. Best effort: a
 	// permissions failure must not stop the service. Load honors a configured
@@ -412,9 +424,32 @@ func runServiceProcess() error {
 	if err := logx.EnableFileLogging(svcCfg.LogFile()); err != nil {
 		logx.Warn("bridge", "file logging disabled (%v); logs go to stdout only", err)
 	}
+	for _, n := range notes {
+		logx.Warn("bridge", "%s", n)
+	}
+	if herr != nil {
+		logx.Warn("bridge", "could not keep other accounts out of %s: %v", config.Dir(), herr)
+	}
 	s, err := service.New(&program{}, svcConfig)
 	if err != nil {
 		return err
 	}
 	return s.Run()
+}
+
+// secureOwnFolders makes the service's folders the administrators' again as
+// it starts, before its settings are read: the install folder and those above
+// it when it runs the installed program (whose version it records), else the
+// folder its state is in.
+func secureOwnFolders() ([]string, error) {
+	if exe, err := runningBinary(); err == nil {
+		if same, _ := sameFile(exe, config.InstalledBinary()); same {
+			notes, err := safefs.SecureInstallDir(config.InstallDir(), publicNames(), false)
+			if err == nil && config.InstalledVersion() != config.DefaultVersion {
+				err = config.WriteInstalledVersion(config.DefaultVersion)
+			}
+			return notes, err
+		}
+	}
+	return nil, config.EnsureDir()
 }

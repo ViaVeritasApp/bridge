@@ -68,11 +68,16 @@ func runLogSourcesAdd(cmd *cobra.Command, args []string) error {
 	if len(args) > 1 {
 		src.Target = args[1]
 	}
-	cfg, kept, err := config.LoadOrDefaults().WithLogSource(src)
+	var kept config.LogSource
+	cfg, err := config.Update(func(c *config.Config) error {
+		next, k, err := c.WithLogSource(src)
+		if err != nil {
+			return err
+		}
+		*c, kept = next, k
+		return nil
+	})
 	if err != nil {
-		return err
-	}
-	if err := config.Save(cfg); err != nil {
 		return err
 	}
 	logx.Ok("bridge", "ViaVeritas may read %s (%s)", kept.Name, kept.ID)
@@ -89,11 +94,14 @@ func runLogSourcesRemove(_ *cobra.Command, args []string) error {
 	if args[0] == config.BridgeLogID {
 		return fmt.Errorf("the bridge's own log is always listed: switching logs off stops ViaVeritas reading it")
 	}
-	cfg, found := config.LoadOrDefaults().WithoutLogSource(args[0])
-	if !found {
-		return fmt.Errorf("no log is listed as %q: `bridge log-sources list` shows their ids", args[0])
-	}
-	if err := config.Save(cfg); err != nil {
+	if _, err := config.Update(func(c *config.Config) error {
+		next, found := c.WithoutLogSource(args[0])
+		if !found {
+			return fmt.Errorf("no log is listed as %q: `bridge log-sources list` shows their ids", args[0])
+		}
+		*c = next
+		return nil
+	}); err != nil {
 		return err
 	}
 	logx.Ok("bridge", "ViaVeritas may no longer read %s", args[0])

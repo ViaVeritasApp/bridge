@@ -1,6 +1,8 @@
 package watch
 
 import (
+	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 var syncLog struct {
 	mu        sync.Mutex
 	lastSkip  string
+	refused   string
 	caughtN   int
 	caughtAt  time.Time
 	caughtAny bool
@@ -54,4 +57,31 @@ func plural(n int, one, many string) string {
 		return one
 	}
 	return many
+}
+
+// maxNamed is how many of the files left out one warning names.
+const maxNamed = 100
+
+// logRefused names, in one warning, the files left out of the sync because
+// ViaVeritas would refuse them, each with why; again only once that changes.
+func logRefused(refused []refusal) {
+	var b strings.Builder
+	for i, r := range refused {
+		if i == maxNamed {
+			fmt.Fprintf(&b, "; and %d more", len(refused)-maxNamed)
+			break
+		}
+		if i > 0 {
+			b.WriteString("; ")
+		}
+		fmt.Fprintf(&b, "%q (%s)", r.path, r.why)
+	}
+	line := b.String()
+	syncLog.mu.Lock()
+	changed := line != syncLog.refused
+	syncLog.refused = line
+	syncLog.mu.Unlock()
+	if changed && len(refused) > 0 {
+		logx.Warn("watch", "%d file%s left out of the sync, which ViaVeritas can't take: %s", len(refused), plural(len(refused), "", "s"), line)
+	}
 }

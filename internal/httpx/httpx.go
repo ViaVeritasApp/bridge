@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -110,6 +111,15 @@ var (
 	ErrSigExpired = errors.New("signature expired")
 )
 
+// MaxLinkLife is the furthest ahead a link's expiry may be: the API signs
+// links for an hour, and this computer's clock may be up to 15 minutes slow.
+const MaxLinkLife = 4500 * time.Second
+
+var (
+	userIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	digits        = regexp.MustCompile(`^[0-9]{1,19}$`)
+)
+
 // VerifyHMAC validates a `path|expires|userID` HMAC-SHA256 signature the API
 // issued for a bridge Get URL. key is the per-bridge shared secret, expiresUnix
 // the embedded expiry, userID the API-side user id, sigHex the hex HMAC. All
@@ -118,12 +128,18 @@ var (
 // The bridge never authenticates users; userID is in the signature only to bind
 // the URL to a user in the API's audit trail (a leaked URL can't be replayed
 // under another identity) and to keep the verifier in lockstep with signBridgePath.
+// userID must be an id and expiresUnix digits no more than MaxLinkLife ahead:
+// the message's last two fields then hold no "|", so a path holding one can't
+// pass for another path with a longer life.
 func VerifyHMAC(path, expiresUnix, sigHex, userID, key string) error {
 	if path == "" || expiresUnix == "" || sigHex == "" || userID == "" || key == "" {
 		return ErrSigInvalid
 	}
+	if !userIDPattern.MatchString(userID) || !digits.MatchString(expiresUnix) {
+		return ErrSigInvalid
+	}
 	exp, err := strconv.ParseInt(expiresUnix, 10, 64)
-	if err != nil {
+	if err != nil || exp-time.Now().Unix() > int64(MaxLinkLife/time.Second) {
 		return ErrSigInvalid
 	}
 	want, err := hex.DecodeString(sigHex)

@@ -358,3 +358,79 @@ func TestRemoteCloseLogsWhy(t *testing.T) {
 	}
 	t.Errorf("no close line with the API's code and message in %q", lines)
 }
+
+func sinkStream(t *testing.T, r *Registry) {
+	t.Helper()
+	block := make(chan struct{})
+	t.Cleanup(func() { close(block) })
+	r.Handle("sink", "", 0, func(s *Stream) error {
+		select {
+		case <-block:
+		case <-s.Context().Done():
+		}
+		return nil
+	})
+}
+
+func closedWith(t *testing.T, f *fakeSender) string {
+	t.Helper()
+	var c closeMsg
+	_ = json.Unmarshal(f.next(t, "stream_close").data, &c)
+	return c.Code
+}
+
+func TestAChunkLargerThanAChunkCloses(t *testing.T) {
+	r, f := setup(t, config.Defaults())
+	sinkStream(t, r)
+	r.Open(Open{ID: "k", Kind: "sink"})
+	r.Data(data("k", 0, strings.Repeat("z", ChunkSize+1)))
+	if code := closedWith(t, f); code != CodeFlow {
+		t.Fatalf("closed with %q, want flow", code)
+	}
+}
+
+// What waits for an earlier chunk counts against the window too.
+func TestEarlyDataCountsAgainstTheWindow(t *testing.T) {
+	r, f := setup(t, config.Defaults())
+	sinkStream(t, r)
+	r.Open(Open{ID: "k", Kind: "sink"})
+	chunk := strings.Repeat("z", ChunkSize)
+	for i := 1; i <= Window/ChunkSize+1; i++ {
+		r.Data(data("k", uint64(i), chunk))
+	}
+	if code := closedWith(t, f); code != CodeFlow {
+		t.Fatalf("closed with %q, want flow", code)
+	}
+}
+
+// A kind switched off is refused before its own check asks anything.
+func TestSwitchesComeBeforeAKindsCheck(t *testing.T) {
+	r, _ := setup(t, config.Defaults())
+	checked := false
+	r.HandleChecked("shell", config.FeatureTerminal, 0, func(Open) error {
+		checked = true
+		return &Refusal{Code: "nobody", Message: "nobody is signed in"}
+	}, func(s *Stream) error { return nil })
+	if a := r.Open(Open{ID: "t1", Kind: "shell"}); a.Code != CodeFeatureOff || checked {
+		t.Fatalf("open = %+v, checked %v", a, checked)
+	}
+}
+
+// A handler that panics ends its stream, not the bridge.
+func TestAHandlerThatPanicsEndsItsStream(t *testing.T) {
+	r, f := setup(t, config.Defaults())
+	r.Handle("boom", "", 0, func(s *Stream) error { panic("no pseudo console") })
+	if a := r.Open(Open{ID: "b", Kind: "boom"}); !a.OK {
+		t.Fatalf("open = %+v", a)
+	}
+	if code := closedWith(t, f); code != CodeError {
+		t.Fatalf("closed with %q, want error", code)
+	}
+}
+
+func TestWhoEscapesControlCharacters(t *testing.T) {
+	got := who(User{Name: "Anna\n[bridge] OK", Email: "a@x\x1b[2J"})
+	if strings.ContainsAny(got, "\n\x1b") {
+		t.Fatalf("who = %q", got)
+	}
+}

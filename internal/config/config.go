@@ -10,8 +10,10 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"time"
 
+	"bridge/internal/safefs"
 	"bridge/internal/tlsx"
 	"bridge/internal/utils"
 )
@@ -156,19 +158,51 @@ func present(path string) bool {
 	return err == nil || !errors.Is(err, fs.ErrNotExist)
 }
 
-// stateDir is the installation's, unless only the folder beside the program
-// holds a config: a bridge set up before installs copied themselves, until
-// `install` moves it.
+// serviceProcess: this process is the service its manager started.
+var serviceProcess bool
+
+// SetServiceProcess marks this process as the service, before anything reads
+// the config.
+func SetServiceProcess() { serviceProcess = true }
+
+// stateDir is the installation's. A service registered before installs copied
+// themselves runs its program from another folder and keeps its state beside
+// it, until `install --migrate-from` brings it in: only that service reads a
+// config.json there, and only one that, with its folder, belongs to an
+// administrator (root) or the account running it.
 func stateDir() string {
-	install := InstallDir()
-	if present(filepath.Join(install, "config.json")) {
-		return install
+	if serviceProcess {
+		if dir := LegacyState(); dir != "" {
+			return dir
+		}
 	}
-	if exe := ExeDir(); present(filepath.Join(exe, "config.json")) {
+	return InstallDir()
+}
+
+// LegacyState is the folder of the running program when it holds such a
+// bridge's state, "" when it doesn't.
+func LegacyState() string {
+	if exe := ExeDir(); !samePath(exe, InstallDir()) && trustedState(exe) {
 		return exe
 	}
-	return install
+	return ""
 }
+
+func trustedState(dir string) bool {
+	file := filepath.Join(dir, "config.json")
+	return present(file) && safefs.Trusted(dir) && safefs.Trusted(file)
+}
+
+func samePath(a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+// InInstallDir reports whether the state is the installation's.
+func InInstallDir() bool { return samePath(Dir(), InstallDir()) }
 
 // Path is the config file location: the --config override, else config.json
 // in the bridge's state directory.
@@ -264,8 +298,16 @@ func LoadOr(fallback Config) Config {
 	return fallback
 }
 
+// EnsureDir makes the state folder, kept to administrators (root) before a
+// secret is written to it.
+func EnsureDir() error {
+	return safefs.SecureStateDir(Dir(), InInstallDir())
+}
+
+// Save writes cfg as it is. Something that changes one setting goes through
+// Update instead, so it never undoes another's change made meanwhile.
 func Save(cfg Config) error {
-	if err := os.MkdirAll(Dir(), 0o700); err != nil {
+	if err := EnsureDir(); err != nil {
 		return err
 	}
 	// Folders aren't made here: one that isn't there (an unplugged drive) must

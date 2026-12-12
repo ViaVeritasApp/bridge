@@ -13,7 +13,7 @@ import (
 
 const (
 	testKey    = "bridge-token-secret"
-	testUserID = "user_123"
+	testUserID = "0b3f4c2e-9a1d-4e5f-8c6b-1d2e3f4a5b6c"
 )
 
 // signFor produces the HMAC the API would issue, so happy-path tests don't
@@ -61,7 +61,7 @@ func TestVerifyHMAC_AnyInputTamperRejected(t *testing.T) {
 	}{
 		{"path swap", "/other.pdf", expires, testUserID},
 		{"expires swap", "/orig.pdf", strconv.FormatInt(time.Now().Add(2*time.Hour).Unix(), 10), testUserID},
-		{"user swap", "/orig.pdf", expires, "user_999"},
+		{"user swap", "/orig.pdf", expires, "9c12aa00-0000-4000-8000-000000000001"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -69,6 +69,30 @@ func TestVerifyHMAC_AnyInputTamperRejected(t *testing.T) {
 				t.Errorf("got %v, want ErrSigInvalid", err)
 			}
 		})
+	}
+}
+
+// The message is path|expires|user: with expires digits and the user an id, a
+// link for a file named "a|<later>|<id>" can't serve as one for "a" that lives longer.
+func TestVerifyHMAC_RefusesAmbiguousOrFarExpiries(t *testing.T) {
+	far := strconv.FormatInt(time.Now().Add(MaxLinkLife+time.Minute).Unix(), 10)
+	if err := VerifyHMAC("/p.pdf", far, signFor("/p.pdf", far, testUserID, testKey), testUserID, testKey); !errors.Is(err, ErrSigInvalid) {
+		t.Errorf("an expiry past an hour and a quarter ahead: got %v, want ErrSigInvalid", err)
+	}
+	slow := strconv.FormatInt(time.Now().Add(time.Hour+14*time.Minute).Unix(), 10)
+	if err := VerifyHMAC("/p.pdf", slow, signFor("/p.pdf", slow, testUserID, testKey), testUserID, testKey); err != nil {
+		t.Errorf("an hour's link read by a clock 14 minutes slow: %v", err)
+	}
+
+	soon := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
+	later := strconv.FormatInt(time.Now().Add(30*24*time.Hour).Unix(), 10)
+	crafted := "/Scans/a|" + later
+	sig := signFor(crafted, soon, testUserID, testKey)
+	if err := VerifyHMAC("/Scans/a", later, sig, soon+"|"+testUserID, testKey); !errors.Is(err, ErrSigInvalid) {
+		t.Errorf("a crafted name's link reused for another path: got %v, want ErrSigInvalid", err)
+	}
+	if err := VerifyHMAC(crafted, soon, sig, testUserID, testKey); err != nil {
+		t.Errorf("the crafted name's own link: %v", err)
 	}
 }
 
@@ -81,6 +105,10 @@ func TestVerifyHMAC_MalformedInputs(t *testing.T) {
 		{"/p", "1", "ab", testUserID, "", "empty key"},
 		{"/p", "not-a-number", "ab", testUserID, testKey, "non-numeric expires"},
 		{"/p", "1", "not-hex-zz", testUserID, testKey, "non-hex sig"},
+		{"/p", "+1", "ab", testUserID, testKey, "signed expires"},
+		{"/p", " 1", "ab", testUserID, testKey, "spaced expires"},
+		{"/p", "1", "ab", "user_123", testKey, "user id that isn't an id"},
+		{"/p", "1", "ab", testUserID + "|1", testKey, "user id holding |"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

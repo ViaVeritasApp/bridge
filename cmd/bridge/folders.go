@@ -49,16 +49,19 @@ func runFolderAdd(cmd *cobra.Command, args []string) error {
 	if err := platform.Require("changing the synced folders"); err != nil {
 		return err
 	}
-	cfg := config.LoadOrDefaults()
 	name, _ := cmd.Flags().GetString("name")
-	next, f, err := cfg.AddFolder(args[0], name)
-	if err != nil {
-		return err
-	}
-	if err := ensurePort(&next); err != nil {
-		return err
-	}
-	if err := config.Save(next); err != nil {
+	var f config.Folder
+	if _, err := config.Update(func(c *config.Config) error {
+		next, added, err := c.AddFolder(args[0], name)
+		if err != nil {
+			return err
+		}
+		if err := ensurePort(&next); err != nil {
+			return err
+		}
+		*c, f = next, added
+		return nil
+	}); err != nil {
 		return err
 	}
 	logx.Ok("bridge", "now syncing %s as %q; its files reach Files at the next scan", f.Path, f.Name)
@@ -72,15 +75,18 @@ func runFolderRename(_ *cobra.Command, args []string) error {
 	if err := platform.Require("changing the synced folders"); err != nil {
 		return err
 	}
-	cfg, err := config.Load()
-	if err != nil {
+	if _, err := config.Load(); err != nil {
 		return err
 	}
-	next, f, err := cfg.RenameFolder(args[0], args[1])
-	if err != nil {
-		return err
-	}
-	if err := config.Save(next); err != nil {
+	var f config.Folder
+	if _, err := config.Update(func(c *config.Config) error {
+		next, renamed, err := c.RenameFolder(args[0], args[1])
+		if err != nil {
+			return err
+		}
+		*c, f = next, renamed
+		return nil
+	}); err != nil {
 		return err
 	}
 	logx.Ok("bridge", "%s is now %q in Files; its files move there at the next scan", f.Path, f.Name)
@@ -91,15 +97,18 @@ func runFolderRemove(_ *cobra.Command, args []string) error {
 	if err := platform.Require("changing the synced folders"); err != nil {
 		return err
 	}
-	cfg, err := config.Load()
-	if err != nil {
+	if _, err := config.Load(); err != nil {
 		return err
 	}
-	next, f, err := cfg.RemoveFolder(args[0])
-	if err != nil {
-		return err
-	}
-	if err := config.Save(next); err != nil {
+	var f config.Folder
+	if _, err := config.Update(func(c *config.Config) error {
+		next, removed, err := c.RemoveFolder(args[0])
+		if err != nil {
+			return err
+		}
+		*c, f = next, removed
+		return nil
+	}); err != nil {
 		return err
 	}
 	logx.Ok("bridge", "stopped syncing %q (%s): its files leave Files at the next scan, and stay on this computer", f.Name, f.Path)

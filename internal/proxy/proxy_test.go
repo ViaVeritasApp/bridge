@@ -346,3 +346,94 @@ func TestTCPUnreachable(t *testing.T) {
 		t.Fatalf("closed %v", closed)
 	}
 }
+
+// The bridge's own setup page and control port are never reached through it.
+func TestOwnListenersAreRefused(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	port := portOf(t, ln.Addr().String())
+	saved := setupPorts
+	setupPorts = [2]int{port, port}
+	t.Cleanup(func() { setupPorts = saved })
+
+	reg, sock, _ := setup(t)
+	for i, host := range []string{"127.0.0.1", "::1", "0.0.0.0", "localhost"} {
+		id := "o" + strconv.Itoa(i)
+		if a := open(t, reg, id, "tcp", map[string]any{"host": host, "port": port}); !a.OK {
+			t.Fatalf("refused before connecting: %+v", a)
+		}
+		if closed := sock.await(t, "stream_close", id); closed["code"] != CodeNotAllowed {
+			t.Fatalf("%s: closed %v", host, closed)
+		}
+	}
+	if a := open(t, reg, "oh", "http", map[string]any{"method": "GET", "url": "http://127.0.0.1:" + strconv.Itoa(port) + "/api/token"}); !a.OK {
+		t.Fatalf("refused before sending: %+v", a)
+	}
+	if closed := sock.await(t, "stream_close", "oh"); closed["code"] != CodeNotAllowed {
+		t.Fatalf("http: closed %v", closed)
+	}
+}
+
+func TestTCPHostWithAZoneOrControlCharactersIsRefused(t *testing.T) {
+	reg, _, _ := setup(t)
+	for i, host := range []string{"::1%lo0", "::1%x\n[bridge] OK", "printer\r\n"} {
+		if a := open(t, reg, "z"+strconv.Itoa(i), "tcp", map[string]any{"host": host, "port": 9100}); a.OK || a.Code != streams.CodeInvalid {
+			t.Fatalf("%q: answer %+v", host, a)
+		}
+	}
+}
+
+func TestTCPEndsWhenIdle(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err == nil {
+			defer conn.Close()
+			_, _ = io.Copy(io.Discard, conn)
+		}
+	}()
+	savedIdle, savedMax := tcpIdle, tcpMaxTime
+	tcpIdle, tcpMaxTime = 200*time.Millisecond, time.Hour
+	t.Cleanup(func() { tcpIdle, tcpMaxTime = savedIdle, savedMax })
+
+	reg, sock, _ := setup(t)
+	if a := open(t, reg, "i1", "tcp", map[string]any{"host": "127.0.0.1", "port": portOf(t, ln.Addr().String())}); !a.OK {
+		t.Fatalf("refused: %+v", a)
+	}
+	if closed := sock.await(t, "stream_close", "i1"); closed["code"] != streams.CodeIdle {
+		t.Fatalf("closed %v", closed)
+	}
+}
+
+func TestTCPEndsAfterItsLongestTime(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err == nil {
+			defer conn.Close()
+			_, _ = io.Copy(io.Discard, conn)
+		}
+	}()
+	savedIdle, savedMax := tcpIdle, tcpMaxTime
+	tcpIdle, tcpMaxTime = time.Hour, 200*time.Millisecond
+	t.Cleanup(func() { tcpIdle, tcpMaxTime = savedIdle, savedMax })
+
+	reg, sock, _ := setup(t)
+	if a := open(t, reg, "m1", "tcp", map[string]any{"host": "127.0.0.1", "port": portOf(t, ln.Addr().String())}); !a.OK {
+		t.Fatalf("refused: %+v", a)
+	}
+	if closed := sock.await(t, "stream_close", "m1"); closed["code"] != streams.CodeTooLong {
+		t.Fatalf("closed %v", closed)
+	}
+}

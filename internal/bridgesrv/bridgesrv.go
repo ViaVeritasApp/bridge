@@ -1,12 +1,16 @@
 // Package bridgesrv is the bridge's embedded HTTP API: GET /files, which serves
-// a file on an HMAC-signed URL the API issued, plus /healthz. Nothing here
-// changes the data root; the API's commands arrive on the socket instead.
+// a file on an HMAC-signed URL the API issued, plus /healthz. Files are served
+// only over HTTPS, once the bridge has its certificate: before that it answers
+// /healthz alone. Nothing here changes the data root; the API's commands
+// arrive on the socket instead.
 package bridgesrv
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"bridge/internal/config"
@@ -75,11 +79,14 @@ func Serve(ctx context.Context, cfg config.Config) error {
 		}
 	}
 
+	tlsOn := cfg.TLSEnabled()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/files", func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method {
-		case http.MethodGet, http.MethodHead:
-			files.HandleGet(w, r, cfg)
+		switch {
+		case !tlsOn:
+			http.Error(w, "files are served once the bridge has its certificate", http.StatusForbidden)
+		case r.Method == http.MethodGet, r.Method == http.MethodHead:
+			files.HandleGet(stallGuard{w}, r, cfg)
 		default:
 			w.Header().Set("Allow", "GET, HEAD, OPTIONS")
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -87,14 +94,14 @@ func Serve(ctx context.Context, cfg config.Config) error {
 	})
 	mux.HandleFunc("/healthz", bounded(handleHealthz))
 
-	tlsOn := cfg.TLSEnabled()
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           withCORS(cfg, mux),
 		ReadHeaderTimeout: 10 * time.Second,
-		// ReadTimeout/WriteTimeout unset: a large download can take minutes;
-		// ServeContent handles Range requests. IdleTimeout still reaps idle
-		// keep-alive connections.
+		// Requests carry no body; ReadTimeout doesn't bound the answer, so a
+		// large download still takes as long as it takes (stallGuard ends one
+		// that stops moving). IdleTimeout reaps idle keep-alive connections.
+		ReadTimeout: 30 * time.Second,
 		IdleTimeout: 120 * time.Second,
 	}
 	if tlsOn {
@@ -105,15 +112,22 @@ func Serve(ctx context.Context, cfg config.Config) error {
 	defer cancelRun()
 	go watchTLSState(runCtx, cancelRun)
 
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		logx.Error("bridgesrv", "HTTP API can't listen on %s: %v", addr, err)
+		return err
+	}
+	ln = limitListener(ln, maxConns)
+
 	errc := make(chan error, 1)
 	go func() {
 		if tlsOn {
 			logx.Ok("bridgesrv", "listening on https://%s (/files, /healthz)", addr)
-			errc <- srv.ListenAndServeTLS("", "") // cert via GetCertificate
+			errc <- srv.ServeTLS(ln, "", "") // cert via GetCertificate
 			return
 		}
-		logx.Ok("bridgesrv", "listening on http://%s (/files, /healthz)", addr)
-		errc <- srv.ListenAndServe()
+		logx.Warn("bridgesrv", "listening on http://%s (/healthz only): files are served once the bridge has its certificate", addr)
+		errc <- srv.Serve(ln)
 	}()
 
 	select {
@@ -214,4 +228,64 @@ func handleHealthz(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(`{"ok":true}` + "\n"))
+}
+
+// maxConns bounds the connections the HTTP API holds at once; more wait to be
+// accepted.
+const maxConns = 64
+
+// stallTimeout ends a download whose reader takes no more of it for this long.
+const stallTimeout = time.Minute
+
+// stallGuard gives each write of an answer its own deadline, so a download
+// runs as long as it moves and a reader that stops reading lets it go.
+type stallGuard struct{ http.ResponseWriter }
+
+func (g stallGuard) Write(b []byte) (int, error) {
+	_ = http.NewResponseController(g.ResponseWriter).SetWriteDeadline(time.Now().Add(stallTimeout))
+	return g.ResponseWriter.Write(b)
+}
+
+func (g stallGuard) Unwrap() http.ResponseWriter { return g.ResponseWriter }
+
+func limitListener(l net.Listener, n int) net.Listener {
+	return &limited{Listener: l, slots: make(chan struct{}, n), done: make(chan struct{})}
+}
+
+type limited struct {
+	net.Listener
+	slots chan struct{}
+	done  chan struct{}
+	once  sync.Once
+}
+
+func (l *limited) Accept() (net.Conn, error) {
+	select {
+	case l.slots <- struct{}{}:
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
+	c, err := l.Listener.Accept()
+	if err != nil {
+		<-l.slots
+		return nil, err
+	}
+	return &limitedConn{Conn: c, release: func() { <-l.slots }}, nil
+}
+
+func (l *limited) Close() error {
+	l.once.Do(func() { close(l.done) })
+	return l.Listener.Close()
+}
+
+type limitedConn struct {
+	net.Conn
+	once    sync.Once
+	release func()
+}
+
+func (c *limitedConn) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(c.release)
+	return err
 }

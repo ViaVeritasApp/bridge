@@ -264,7 +264,7 @@ func Send(ctx context.Context, cfg config.Config, client *http.Client, url strin
 		return Answer{}
 	}
 	req.Header.Set("Content-Type", "application/json")
-	httpx.SetAuth(req, httpx.Auth{ClientID: cfg.ClientID, ClientSecret: cfg.ClientSecret})
+	httpx.SetAuth(req, httpx.Auth{ClientID: live.ClientID, ClientSecret: live.ClientSecret})
 
 	start := time.Now()
 	res, err := client.Do(req)
@@ -278,13 +278,23 @@ func Send(ctx context.Context, cfg config.Config, client *http.Client, url strin
 		logx.Debug("heartbeat", "ok (status=%d, took %s)", res.StatusCode, took)
 		// Drain + decode the body before further work so the connection can be
 		// reused and a malformed body never breaks the write below.
-		raw, _ := io.ReadAll(res.Body)
+		raw, _ := io.ReadAll(io.LimitReader(res.Body, maxAnswer+1))
 		var r beatResp
-		_ = json.Unmarshal(raw, &r) // tolerant: a non-JSON body just means "no cert this tick"
-		applyCertPush(r)
-		// Reload-modify-save: touch only what the answer carries so we never
-		// revert a field changed on disk with this snapshot.
-		if c, lerr := config.Load(); lerr == nil {
+		if len(raw) > maxAnswer {
+			logx.Warn("heartbeat", "the answer is over %d bytes; it is ignored", maxAnswer)
+		} else {
+			_ = json.Unmarshal(raw, &r) // tolerant: a non-JSON body just means "no cert this tick"
+		}
+		// Touch only what the answer carries, under the config's lock, so a
+		// field changed on disk meanwhile is never reverted. An answer to a
+		// bridge paired again since (another bridge, maybe another
+		// organization) is not this one's.
+		if _, uerr := config.Update(func(c *config.Config) error {
+			if c.BridgeID != live.BridgeID || c.ClientID != live.ClientID {
+				logx.Info("heartbeat", "the bridge was paired again while the heartbeat was out: its answer is left aside")
+				return config.ErrUnchanged
+			}
+			applyCertPush(c, r)
 			c.LastHeartbeatAt = time.Now().UTC().Format(time.RFC3339)
 			if r.SigningKey != "" && r.SigningKey != c.SigningKey {
 				c.SigningKey = r.SigningKey
@@ -292,17 +302,17 @@ func Send(ctx context.Context, cfg config.Config, client *http.Client, url strin
 			}
 			if len(r.AllowedOrigin) > 0 && !slices.Equal(r.AllowedOrigin, c.AllowedOrigin) {
 				c.AllowedOrigin = r.AllowedOrigin
-				logx.Info("heartbeat", "allowed origins now %v", r.AllowedOrigin)
+				logx.Info("heartbeat", "allowed origins now %q", r.AllowedOrigin)
 			}
 			if r.PortalFeatures != nil {
 				if next, changed := c.WithPortalFeatures(r.PortalFeatures); changed {
-					c = next
+					*c = next
 					logx.Info("heartbeat", "ViaVeritas's feature switches changed")
 				}
 			}
-			if serr := config.Save(c); serr != nil {
-				logx.Warn("heartbeat", "could not persist the heartbeat's answer: %v", serr)
-			}
+			return nil
+		}); uerr != nil {
+			logx.Warn("heartbeat", "could not persist the heartbeat's answer: %v", uerr)
 		}
 		return Answer{OK: true, Update: r.Update}
 	}
@@ -315,13 +325,16 @@ func Send(ctx context.Context, cfg config.Config, client *http.Client, url strin
 	return Answer{}
 }
 
+// maxAnswer bounds what is read of a heartbeat's answer.
+const maxAnswer = 1 << 20
+
 // applyCertPush stores a renewed cert when the server returns one. The server
 // only sends one when our fingerprint differs, but tlsx.Store double-checks so a
 // corrupt/duplicate response is a no-op rather than a needless write + listener
 // restart (bridgesrv relaunches on the cert.pem mtime change). A TLSDomain and
-// Subdomain shipped alongside are persisted (reload-modify-save) so a zone
-// rotation, or a bridge paired before TLS was on, needs no re-pair.
-func applyCertPush(r beatResp) {
+// Subdomain shipped alongside go into c, so a zone rotation, or a bridge
+// paired before TLS was on, needs no re-pair.
+func applyCertPush(c *config.Config, r beatResp) {
 	if r.TLSFingerprint == "" || r.TLSCertPem == "" || r.TLSKeyPem == "" {
 		return
 	}
@@ -333,22 +346,14 @@ func applyCertPush(r beatResp) {
 	if !changed {
 		return
 	}
-	if c, lerr := config.Load(); lerr == nil {
-		changed := false
-		if r.TLSDomain != "" && c.TLSDomain != r.TLSDomain {
-			c.TLSDomain, changed = r.TLSDomain, true
-		}
-		if r.Subdomain != "" && c.Subdomain != r.Subdomain {
-			c.Subdomain, changed = r.Subdomain, true
-		}
-		if changed {
-			if serr := config.Save(c); serr != nil {
-				logx.Warn("heartbeat", "could not persist the TLS hostname: %v", serr)
-			}
-		}
+	if r.TLSDomain != "" {
+		c.TLSDomain = r.TLSDomain
+	}
+	if r.Subdomain != "" {
+		c.Subdomain = r.Subdomain
 	}
 	if r.TLSNotAfter != "" {
-		logx.Ok("heartbeat", "installed new TLS cert (fingerprint=%s notAfter=%s)",
+		logx.Ok("heartbeat", "installed new TLS cert (fingerprint=%s notAfter=%q)",
 			shortFp(r.TLSFingerprint), r.TLSNotAfter)
 	} else {
 		logx.Ok("heartbeat", "installed new TLS cert (fingerprint=%s)", shortFp(r.TLSFingerprint))
