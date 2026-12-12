@@ -132,6 +132,44 @@ func TestStreamThroughTheSocket(t *testing.T) {
 	<-errc
 }
 
+func TestTooLargeIsNotSent(t *testing.T) {
+	got := make(chan string, 4)
+	url := stub(t, false, func(ctx context.Context, ws *websocket.Conn) {
+		await(t, ctx, ws, `42/bridges,["health"`)
+		got <- await(t, ctx, ws, `42/bridges,`)
+		<-ctx.Done()
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = serveConn(ctx, paired(url)) }()
+	big := strings.Repeat("x", MaxMessage)
+	var err error
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if err = Emit("metrics", big); !errors.Is(err, ErrNotConnected) {
+			break
+		}
+	}
+	if !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("Emit of %d bytes = %v, want ErrTooLarge", len(big), err)
+	}
+	if _, err := EmitAck(ctx, "events", big, time.Second); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("EmitAck = %v, want ErrTooLarge", err)
+	}
+	// The socket stays up, and what fits still goes.
+	if err := Emit("metrics", "small"); err != nil {
+		t.Fatalf("Emit after = %v", err)
+	}
+	select {
+	case msg := <-got:
+		if msg != `42/bridges,["metrics","small"]` {
+			t.Errorf("the API got %.80s", msg)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("nothing reached the API")
+	}
+}
+
 func TestTheAPIAcknowledges(t *testing.T) {
 	var got string
 	url := stub(t, false, func(ctx context.Context, ws *websocket.Conn) {

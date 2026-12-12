@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"bridge/internal/config"
+	"bridge/internal/logx"
 )
 
 type emitted struct {
@@ -327,4 +329,32 @@ func TestEndFromThisComputer(t *testing.T) {
 	if r.End("s1", CodeEnded, "") {
 		t.Fatal("ended twice")
 	}
+}
+
+func TestRemoteCloseLogsWhy(t *testing.T) {
+	var mu sync.Mutex
+	var lines []string
+	logx.SetSink(func(l string) {
+		mu.Lock()
+		lines = append(lines, l)
+		mu.Unlock()
+	})
+	t.Cleanup(func() { logx.SetSink(nil) })
+
+	r, _ := setup(t, config.Defaults())
+	r.Handle("wait", "", 0, func(s *Stream) error {
+		<-s.Context().Done()
+		return nil
+	})
+	r.Open(Open{ID: "w", Kind: "wait"})
+	r.Close(json.RawMessage(`{"id":"w","code":"flow","message":"sent past its window"}`))
+
+	mu.Lock()
+	defer mu.Unlock()
+	for _, l := range lines {
+		if strings.Contains(l, `(remote flow "sent past its window";`) {
+			return
+		}
+	}
+	t.Errorf("no close line with the API's code and message in %q", lines)
 }

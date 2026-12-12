@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"sync"
 	"time"
@@ -105,6 +106,9 @@ func (m *monitoring) sendInventory() {
 		return
 	}
 	if err := apisocket.Emit("inventory", map[string]any{"hash": hash, "inventory": inv}); err != nil {
+		if errors.Is(err, apisocket.ErrTooLarge) {
+			logx.Warn("monitoring", "the inventory wasn't sent: %v", err)
+		}
 		return
 	}
 	m.invMu.Lock()
@@ -138,12 +142,27 @@ func (m *monitoring) metricsLoop(ctx context.Context) {
 }
 
 // flush sends the waiting samples, a batch at a time, while the socket takes them.
+// A batch over the socket's limit goes in halves; a sample too large alone is dropped.
 func (m *monitoring) flush() {
 	for m.buffer.Len() > 0 {
 		batch := m.buffer.Take()
-		if err := apisocket.Emit("metrics", map[string]any{"samples": batch}); err != nil {
-			m.buffer.Return(batch)
-			return
+		for len(batch) > 0 {
+			n := len(batch)
+			err := apisocket.Emit("metrics", map[string]any{"samples": batch[:n]})
+			for errors.Is(err, apisocket.ErrTooLarge) && n > 1 {
+				n /= 2
+				err = apisocket.Emit("metrics", map[string]any{"samples": batch[:n]})
+			}
+			switch {
+			case err == nil:
+				batch = batch[n:]
+			case errors.Is(err, apisocket.ErrTooLarge):
+				logx.Warn("monitoring", "a sample was dropped: %v", err)
+				batch = batch[1:]
+			default:
+				m.buffer.Return(batch)
+				return
+			}
 		}
 	}
 }

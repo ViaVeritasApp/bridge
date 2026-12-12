@@ -60,6 +60,10 @@ const (
 	every = time.Minute
 )
 
+// ErrTooLarge is what send returns when the events don't fit in one message:
+// Run sends fewer at a time, and drops an event too large to go alone.
+var ErrTooLarge = errors.New("the events don't fit in one message")
+
 // Store keeps the events in a file until they are sent.
 type Store struct {
 	mu      sync.Mutex
@@ -147,7 +151,7 @@ func (s *Store) Flush() {
 
 // Run sends what waits through send until ctx ends: when an event is kept,
 // when asked (Flush), and every minute. An event leaves the file only once
-// send returns without an error.
+// send returns without an error, or once it alone is too large to send.
 func (s *Store) Run(ctx context.Context, send func(ctx context.Context, events []Event) error) {
 	for {
 		for {
@@ -158,7 +162,14 @@ func (s *Store) Run(ctx context.Context, send func(ctx context.Context, events [
 			if len(events) > batch {
 				events = events[:batch]
 			}
-			if err := send(ctx, events); err != nil {
+			err := send(ctx, events)
+			for errors.Is(err, ErrTooLarge) && len(events) > 1 {
+				events = events[:len(events)/2]
+				err = send(ctx, events)
+			}
+			if errors.Is(err, ErrTooLarge) {
+				logx.Warn("telemetry", "the %s event was dropped: %v", events[0].Kind, err)
+			} else if err != nil {
 				break
 			}
 			ids := make([]string, len(events))

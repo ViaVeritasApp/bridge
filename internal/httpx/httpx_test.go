@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"net/http"
 	"strconv"
 	"testing"
 	"time"
@@ -87,5 +88,37 @@ func TestVerifyHMAC_MalformedInputs(t *testing.T) {
 				t.Errorf("got %v, want ErrSigInvalid", err)
 			}
 		})
+	}
+}
+
+func TestRetryAfter(t *testing.T) {
+	answer := func(v string) *http.Response {
+		r := &http.Response{Header: http.Header{}}
+		if v != "" {
+			r.Header.Set("Retry-After", v)
+		}
+		return r
+	}
+	for _, tc := range []struct {
+		name, header string
+		want         time.Duration
+	}{
+		{"seconds", "17", 17 * time.Second},
+		{"zero", "0", 0},
+		{"missing", "", DefaultRetryAfter},
+		{"garbage", "soon", DefaultRetryAfter},
+		{"negative", "-5", DefaultRetryAfter},
+		{"too long", "86400", MaxRetryAfter},
+		{"overflowing", "9223372036854775807", MaxRetryAfter},
+		{"date passed", time.Now().Add(-time.Hour).UTC().Format(http.TimeFormat), 0},
+	} {
+		if got := RetryAfter(answer(tc.header)); got != tc.want {
+			t.Errorf("%s: RetryAfter(%q) = %s, want %s", tc.name, tc.header, got, tc.want)
+		}
+	}
+
+	at := time.Now().Add(90 * time.Second).UTC().Format(http.TimeFormat)
+	if got := RetryAfter(answer(at)); got < 85*time.Second || got > 90*time.Second {
+		t.Errorf("date: RetryAfter(%q) = %s, want about 90s", at, got)
 	}
 }

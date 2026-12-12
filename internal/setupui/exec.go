@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"bridge/internal/config"
+	"bridge/internal/pair"
 
 	"bridge/internal/platform"
 )
@@ -51,11 +52,24 @@ func (s *srv) runSelf(w http.ResponseWriter, r *http.Request, args ...string) {
 		}
 		writeJSON(w, http.StatusBadGateway, map[string]string{
 			"error":  msg,
+			"code":   pageWorded(msg),
 			"output": text,
 		})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"output": text})
+}
+
+// pageWorded is the page's key for a failure it words itself, in the reader's
+// language, or "".
+func pageWorded(msg string) string {
+	switch {
+	case strings.Contains(msg, pair.ErrCodeInvalid.Error()):
+		return "err_pair_code"
+	case strings.Contains(msg, pair.ErrTooManyAttempts.Error()):
+		return "err_pair_busy"
+	}
+	return ""
 }
 
 // recordAction writes what an action ran and printed into the bridge's log, so

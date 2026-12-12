@@ -570,7 +570,7 @@ const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const api=async(path,body)=>{
   const r=await fetch(path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json','X-CSRF':CSRF},body:body?JSON.stringify(body):undefined});
   let d={};try{d=await r.json()}catch(e){}
-  if(!r.ok){const e=new Error(d.error||('HTTP '+r.status));e.output=d.output;throw e;}
+  if(!r.ok){const e=new Error(d.code?t(d.code):(d.error||('HTTP '+r.status)));e.output=d.output;throw e;}
   return d;
 };
 
@@ -721,6 +721,8 @@ const T={
     lbl_code:"Pairing code", adv:"Advanced settings", lbl_apiurl:"ViaVeritas API address",
     api_hint:"Leave it as it is unless ViaVeritas gave you another address.",
     btn_pair:"Pair",
+    err_pair_code:"This code is wrong or has expired. In ViaVeritas, open Bridges and choose Pair a bridge for a new one.",
+    err_pair_busy:"Too many pairing attempts. Wait a minute, then try again.",
     ac_h:"Activity", ac_path:"The bridge's log: what the service does and what is done here, {path}", ac_copy:"Copy",
     ac_empty:"Nothing logged yet. The service writes here once it runs.", se_h:"Settings", se_p:"Leave these as they are unless ViaVeritas asked you to change them.",
     se_sync:"Sync", se_sync_p:"Empty fields keep the current or automatic value. Saving restarts the service.",
@@ -899,6 +901,8 @@ const T={
     lbl_code:"Κωδικός σύνδεσης", adv:"Σύνθετες ρυθμίσεις", lbl_apiurl:"Διεύθυνση API της ViaVeritas",
     api_hint:"Αφήστε την ως έχει, εκτός αν η ViaVeritas σας έδωσε άλλη διεύθυνση.",
     btn_pair:"Σύνδεση",
+    err_pair_code:"Ο κωδικός είναι λάθος ή έχει λήξει. Στη ViaVeritas, ανοίξτε τα Bridges και επιλέξτε Σύνδεση bridge για νέο κωδικό.",
+    err_pair_busy:"Πάρα πολλές προσπάθειες σύνδεσης. Περιμένετε ένα λεπτό και δοκιμάστε ξανά.",
     ac_h:"Δραστηριότητα", ac_path:"Το αρχείο καταγραφής του bridge: ό,τι κάνει η υπηρεσία και ό,τι γίνεται εδώ, {path}", ac_copy:"Αντιγραφή",
     ac_empty:"Τίποτα ακόμη. Η υπηρεσία γράφει εδώ μόλις τρέξει.", se_h:"Ρυθμίσεις", se_p:"Αφήστε τα ως έχουν, εκτός αν σας ζήτησε αλλαγή η ViaVeritas.",
     se_sync:"Συγχρονισμός", se_sync_p:"Τα κενά πεδία κρατούν την τρέχουσα ή την αυτόματη τιμή. Η αποθήκευση επανεκκινεί την υπηρεσία.",

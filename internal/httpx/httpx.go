@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -72,6 +73,34 @@ func ErrorSnippet(r *http.Response, max int) string {
 	buf := make([]byte, max)
 	n, _ := r.Body.Read(buf)
 	return string(buf[:n])
+}
+
+// RateLimited is ViaVeritas answering 429: the request wasn't taken, and may
+// be sent again after Wait.
+type RateLimited struct{ Wait time.Duration }
+
+func (e *RateLimited) Error() string {
+	return fmt.Sprintf("ViaVeritas asked to wait %s before trying again", e.Wait)
+}
+
+// Waits used when a 429's Retry-After is missing or out of reason: ViaVeritas
+// blocks for a minute.
+const (
+	DefaultRetryAfter = time.Minute
+	MaxRetryAfter     = 10 * time.Minute
+)
+
+// RetryAfter is how long a 429 asks to wait: its Retry-After in seconds or as
+// an HTTP date, else DefaultRetryAfter, and never more than MaxRetryAfter.
+func RetryAfter(r *http.Response) time.Duration {
+	v := strings.TrimSpace(r.Header.Get("Retry-After"))
+	wait := DefaultRetryAfter
+	if secs, err := strconv.Atoi(v); err == nil && secs >= 0 {
+		wait = time.Duration(min(secs, int(MaxRetryAfter/time.Second))) * time.Second
+	} else if at, err := http.ParseTime(v); err == nil {
+		wait = max(time.Until(at), 0)
+	}
+	return min(wait, MaxRetryAfter)
 }
 
 // Errors returned by VerifyHMAC so handlers can map to the right status code

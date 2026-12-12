@@ -14,6 +14,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"sort"
 	"sync"
@@ -346,7 +347,7 @@ func (r *Registry) Close(raw json.RawMessage) {
 		return
 	}
 	if s := r.get(m.ID); s != nil {
-		s.closeRemote()
+		s.closeRemote(m.Code, m.Message)
 	}
 }
 
@@ -649,8 +650,9 @@ func (s *Stream) end(code, message string, exitCode *int) {
 	s.finish(code)
 }
 
-// closeRemote: ViaVeritas ended the stream; what it sent before still reads.
-func (s *Stream) closeRemote() {
+// closeRemote: ViaVeritas ended the stream, with its reason in the log; what it
+// sent before still reads.
+func (s *Stream) closeRemote(code, message string) {
 	s.mu.Lock()
 	if s.closed || s.remoteClosed {
 		s.mu.Unlock()
@@ -659,7 +661,14 @@ func (s *Stream) closeRemote() {
 	s.remoteClosed = true
 	s.mu.Unlock()
 	wake(s.notify)
-	s.finish("remote")
+	why := "remote"
+	if code != "" {
+		why += " " + code
+	}
+	if message != "" {
+		why += fmt.Sprintf(" %q", message[:min(len(message), 200)])
+	}
+	s.finish(why)
 }
 
 // stop ends the stream with its socket: there is nothing to tell.

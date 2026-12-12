@@ -278,7 +278,8 @@ func waitForPairing(ctx context.Context) (config.Config, bool) {
 
 // syncLoop scans the folders and syncs the difference every ScanInterval, or
 // at once when nudged (a command changed something, a folder was added). With
-// no folder, or Files switched off, it waits.
+// no folder, or Files switched off, it waits. When ViaVeritas asks it to slow
+// down, it waits as long as asked, nudges or not.
 func (p *program) syncLoop(ctx context.Context, live *config.Live) {
 	syncURL := httpx.NormalizeURL(live.Get().APIBaseURL, "/bridges/sync")
 	client := httpx.Client(30 * time.Second)
@@ -287,6 +288,7 @@ func (p *program) syncLoop(ctx context.Context, live *config.Live) {
 	off := false
 	for {
 		cfg := live.Get()
+		wait, nudged := cfg.ScanInterval(), watch.Nudged()
 		switch {
 		case len(cfg.Folders) == 0:
 			heartbeat.SetSyncResult(nil)
@@ -304,34 +306,38 @@ func (p *program) syncLoop(ctx context.Context, live *config.Live) {
 			if heartbeat.SetSyncResult(err) || files != nowFiles || skipped != nowSkipped {
 				heartbeat.Nudge()
 			}
+			var limited *httpx.RateLimited
+			if errors.As(err, &limited) {
+				wait, nudged = limited.Wait, nil
+			}
 		}
 
 		select {
 		case <-ctx.Done():
 			logx.Info("bridge", "sync loop stopping (ctx cancelled)")
 			return
-		case <-time.After(cfg.ScanInterval()):
-		case <-watch.Nudged():
+		case <-time.After(wait):
+		case <-nudged:
 		}
 	}
 }
 
 // heartbeatLoop tells ViaVeritas how the bridge stands every heartbeat.Interval,
-// or at once when nudged (a switch changed, a sync ended differently).
+// or sooner when nudged (a switch changed, a sync ended differently), as
+// heartbeat.Pace allows.
 func (p *program) heartbeatLoop(ctx context.Context, live *config.Live) {
 	url := httpx.NormalizeURL(live.Get().APIBaseURL, "/bridges/heartbeat")
 	client := httpx.Client(10 * time.Second)
 	for {
 		cfg := live.Get()
-		if answer := heartbeat.Send(ctx, cfg, client, url, heartbeat.SyncResult()); answer.OK && p.updater != nil {
+		sent := time.Now()
+		answer := heartbeat.Send(ctx, cfg, client, url, heartbeat.SyncResult())
+		if answer.OK && p.updater != nil {
 			p.updater.Confirm()
 			p.updater.Offered(answer.Update)
 		}
-		select {
-		case <-ctx.Done():
+		if !heartbeat.Pace(ctx, sent, answer) {
 			return
-		case <-time.After(heartbeat.Interval):
-		case <-heartbeat.Nudged():
 		}
 	}
 }
@@ -379,6 +385,9 @@ func (p *program) restartForUpdate() {
 // sendEvents hands telemetry events to ViaVeritas, which answers how many it kept.
 func sendEvents(ctx context.Context, events []telemetry.Event) error {
 	answer, err := apisocket.EmitAck(ctx, "events", map[string]any{"items": events}, 15*time.Second)
+	if errors.Is(err, apisocket.ErrTooLarge) {
+		return fmt.Errorf("%w: %w", telemetry.ErrTooLarge, err)
+	}
 	if err != nil {
 		return err
 	}

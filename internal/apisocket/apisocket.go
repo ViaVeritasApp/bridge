@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"strconv"
 	"strings"
@@ -35,7 +36,7 @@ import (
 const namespace = "/bridges"
 
 const (
-	minBackoff     = 5 * time.Second
+	minBackoff     = 1 * time.Second
 	maxBackoff     = 30 * time.Second
 	refusedBackoff = 5 * time.Minute
 	healthyWindow  = 60 * time.Second
@@ -43,11 +44,21 @@ const (
 	writeTimeout   = 10 * time.Second
 )
 
+// MaxMessage is the most one message to ViaVeritas may weigh, its Socket.IO
+// framing included: Engine.IO's maxHttpBufferSize, which the API leaves at its
+// default. The API closes the whole connection on a bigger one, so it is
+// refused here (ErrTooLarge) and never sent.
+const MaxMessage = 1_000_000
+
 var started = time.Now()
 
 // errRefused: ViaVeritas turned the bridge's credentials down. Trying again
 // soon won't change that (the bridge was deleted, or paired elsewhere).
 var errRefused = errors.New("ViaVeritas refused this bridge's credentials")
+
+// ErrTooLarge: the message is over MaxMessage, and wasn't sent. A caller that
+// batches sends fewer at a time; one thing alone that is too large can't go.
+var ErrTooLarge = errors.New("the message is over the socket's limit")
 
 // Status is the socket as it stands, for the dashboard.
 type Status struct {
@@ -132,8 +143,10 @@ func setStatus(s Status) {
 }
 
 // Run keeps one Socket.IO connection to ViaVeritas alive until ctx is
-// cancelled, reconnecting with 5s→30s backoff (reset after a healthy minute),
-// or after 5 minutes when its credentials were refused.
+// cancelled. However it ends (ViaVeritas closed it, the network dropped, the
+// dial failed), it connects again: after a second, doubling up to 30 seconds
+// while connections keep ending within a minute, back to a second after a
+// healthy one; after 5 minutes when its credentials were refused.
 func Run(ctx context.Context, live *config.Live) {
 	streams.Default.SetConfig(live.Get)
 	live.OnChange(func(old, next config.Config) {
@@ -152,7 +165,7 @@ func Run(ctx context.Context, live *config.Live) {
 		if time.Since(start) > healthyWindow {
 			backoff = minBackoff // the connection was healthy — reset
 		}
-		wait := backoff
+		wait := jitter(backoff)
 		refused := errors.Is(err, errRefused)
 		if refused {
 			wait = refusedBackoff
@@ -170,6 +183,12 @@ func Run(ctx context.Context, live *config.Live) {
 			}
 		}
 	}
+}
+
+// jitter spreads a wait over ±20%, so bridges that lost ViaVeritas together
+// (a deploy) don't all come back in the same instant.
+func jitter(d time.Duration) time.Duration {
+	return d + time.Duration((rand.Float64()*0.4-0.2)*float64(d))
 }
 
 func errText(err error) string {
@@ -211,6 +230,9 @@ func (c *conn) fail(err error) {
 }
 
 func (c *conn) enqueue(ctx context.Context, msg string, control bool) error {
+	if len(msg) > MaxMessage {
+		return fmt.Errorf("%w (%d bytes)", ErrTooLarge, len(msg))
+	}
 	q := c.data
 	if control {
 		q = c.ctrl

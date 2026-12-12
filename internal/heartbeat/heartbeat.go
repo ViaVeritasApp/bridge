@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -28,8 +29,12 @@ import (
 	"bridge/internal/watch"
 )
 
-// Interval is how often the service heartbeats when nothing changes.
-const Interval = 30 * time.Second
+// Interval is how often the service heartbeats when nothing changes, and
+// MinGap the least time between two when nudges ask for them sooner.
+const (
+	Interval = 30 * time.Second
+	MinGap   = 5 * time.Second
+)
 
 var (
 	syncMu       sync.Mutex
@@ -46,8 +51,13 @@ func SetUpdateStatus(fn func() selfupdate.Status) {
 }
 
 // SetSyncResult keeps the last sync's outcome for the next heartbeat, and
-// reports whether it differs from the one before.
+// reports whether it differs from the one before. ViaVeritas asking to slow
+// down is no outcome: the one before stays.
 func SetSyncResult(err error) bool {
+	var limited *httpx.RateLimited
+	if errors.As(err, &limited) {
+		return false
+	}
 	syncMu.Lock()
 	defer syncMu.Unlock()
 	changed := (syncErr == nil) != (err == nil) || (err != nil && syncErr.Error() != err.Error())
@@ -72,6 +82,30 @@ func Nudge() {
 
 // Nudged fires after Nudge.
 func Nudged() <-chan struct{} { return nudges }
+
+// Pace waits until the heartbeat after the one sent at sent is due: Interval
+// later, or on a Nudge but no sooner than MinGap after sent. When ViaVeritas
+// asked to wait, it waits that long whatever nudges come. It reports false once
+// ctx ends.
+func Pace(ctx context.Context, sent time.Time, a Answer) bool {
+	wait, nudged := Interval, Nudged()
+	if a.RetryAfter > 0 {
+		wait, nudged = a.RetryAfter, nil
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(wait):
+		return true
+	case <-nudged:
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(time.Until(sent.Add(MinGap))):
+		return true
+	}
+}
 
 type beatFolder struct {
 	Name      string `json:"name"`
@@ -143,10 +177,12 @@ type beatResp struct {
 }
 
 // Answer is what a heartbeat brought back: OK once ViaVeritas took it, with
-// the release to update to when there is a newer one.
+// the release to update to when there is a newer one, or how long ViaVeritas
+// asked to wait before the next.
 type Answer struct {
-	OK     bool
-	Update *selfupdate.Offer
+	OK         bool
+	Update     *selfupdate.Offer
+	RetryAfter time.Duration
 }
 
 // SendNow sends a single heartbeat immediately after pairing so the API records
@@ -269,6 +305,11 @@ func Send(ctx context.Context, cfg config.Config, client *http.Client, url strin
 			}
 		}
 		return Answer{OK: true, Update: r.Update}
+	}
+	if res.StatusCode == http.StatusTooManyRequests {
+		wait := httpx.RetryAfter(res)
+		logx.Warn("heartbeat", "ViaVeritas asked to slow down (took %s): next heartbeat in %s", took, wait)
+		return Answer{RetryAfter: wait}
 	}
 	logx.Warn("heartbeat", "non-2xx response (status=%d, took %s)", res.StatusCode, took)
 	return Answer{}

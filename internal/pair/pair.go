@@ -3,7 +3,9 @@ package pair
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -43,6 +45,27 @@ type claimResp struct {
 	TLSNotAfter    *string `json:"tls_not_after"`
 }
 
+// Refusals a person pairing can act on.
+var (
+	ErrCodeInvalid     = errors.New("this pairing code is wrong or has expired: in ViaVeritas, open Bridges and choose Pair a bridge for a new one")
+	ErrTooManyAttempts = errors.New("too many pairing attempts: wait a minute, then try again")
+)
+
+func claimError(res *http.Response) error {
+	raw, _ := io.ReadAll(io.LimitReader(res.Body, 64<<10))
+	var answer struct {
+		MessageCode string `json:"message_code"`
+	}
+	_ = json.Unmarshal(raw, &answer)
+	switch {
+	case answer.MessageCode == "bridge.pairing-code-invalid":
+		return ErrCodeInvalid
+	case answer.MessageCode == "general.too-many-requests", res.StatusCode == http.StatusTooManyRequests:
+		return ErrTooManyAttempts
+	}
+	return fmt.Errorf("claim failed (HTTP %d): %s", res.StatusCode, raw[:min(len(raw), 1024)])
+}
+
 // Claim swaps a pairing code for a device row + config from ViaVeritas.
 func Claim(apiBaseURL, code, baseURL string) (config.Config, error) {
 	apiBaseURL = strings.TrimRight(apiBaseURL, "/")
@@ -63,8 +86,7 @@ func Claim(apiBaseURL, code, baseURL string) (config.Config, error) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	// The API gets the bridge its certificate before answering, which waits up to a minute for DNS:
-	// a client that gave up sooner would leave the API with a bridge this one never heard of.
+	// A claim given up on before its answer leaves ViaVeritas with a bridge this one never heard of, and the code spent.
 	client := httpx.Client(150 * time.Second)
 	res, err := client.Do(req)
 	if err != nil {
@@ -73,7 +95,7 @@ func Claim(apiBaseURL, code, baseURL string) (config.Config, error) {
 	defer res.Body.Close()
 
 	if res.StatusCode >= 400 {
-		return cfg, fmt.Errorf("claim failed (HTTP %d): %s", res.StatusCode, httpx.ErrorSnippet(res, 1024))
+		return cfg, claimError(res)
 	}
 
 	var parsed claimResp

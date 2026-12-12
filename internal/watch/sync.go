@@ -93,8 +93,9 @@ func LastScan() (files, skipped int, ok bool) {
 
 // ScanOnce walks the data root once and syncs any diff to the API. It returns
 // the sync error (nil on success/"no changes"/skip such as a missing data
-// root); the caller feeds that to the heartbeat. Config is reloaded each tick
-// so `configure` edits apply without a restart.
+// root); the caller feeds that to the heartbeat. ViaVeritas asking to slow down
+// is an *httpx.RateLimited. Config is reloaded each tick so `configure` edits
+// apply without a restart.
 func ScanOnce(ctx context.Context, cfg config.Config, client *http.Client, url string) error {
 	lock.Lock()
 	defer lock.Unlock()
@@ -227,6 +228,11 @@ func postSync(ctx context.Context, client *http.Client, url string, auth httpx.A
 		_ = json.NewDecoder(res.Body).Decode(&r) // tolerant — missing/garbage body just yields zero attributions
 		logx.Ok("watch", "sync ok (mode=%s, status=%d, took %s, attributions=%d)", body.Mode, res.StatusCode, took, len(r.Files))
 		return r.Files, nil
+	}
+	if res.StatusCode == http.StatusTooManyRequests {
+		wait := httpx.RetryAfter(res)
+		logx.Warn("watch", "ViaVeritas asked to slow down (took %s): syncing again in %s", took, wait)
+		return nil, &httpx.RateLimited{Wait: wait}
 	}
 	detail := strings.TrimSpace(httpx.ErrorSnippet(res, 512))
 	logx.Warn("watch", "sync rejected (status=%d, took %s): %s", res.StatusCode, took, detail)
