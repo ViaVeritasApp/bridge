@@ -144,6 +144,7 @@ func checkTCP(o streams.Open) error {
 // either side ends: what ViaVeritas sends goes to the target, what it answers
 // comes back.
 func TCP(s *streams.Stream) error {
+	idle, maxTime := tcpIdle, tcpMaxTime
 	var p tcpParams
 	_ = json.Unmarshal(s.Params, &p)
 	addr := net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
@@ -175,9 +176,9 @@ func TCP(s *streams.Stream) error {
 		_ = conn.Close()
 	}()
 	go func() {
-		tick := time.NewTicker(min(time.Minute, tcpIdle/4))
+		tick := time.NewTicker(min(time.Minute, idle/4))
 		defer tick.Stop()
-		longest := time.NewTimer(tcpMaxTime)
+		longest := time.NewTimer(maxTime)
 		defer longest.Stop()
 		for {
 			select {
@@ -187,7 +188,7 @@ func TCP(s *streams.Stream) error {
 				s.Close(streams.CodeTooLong, "it was open four hours, the longest a connection stays")
 				return
 			case <-tick.C:
-				if time.Since(time.Unix(0, last.Load())) >= tcpIdle {
+				if time.Since(time.Unix(0, last.Load())) >= idle {
 					s.Close(streams.CodeIdle, "nothing went through it for thirty minutes")
 					return
 				}

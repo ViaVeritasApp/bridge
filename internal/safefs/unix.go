@@ -74,6 +74,10 @@ func SecureInstallDir(dir string, _ []string, strict bool) ([]string, error) {
 	return notes, nil
 }
 
+// SecureStateFiles has nothing to do here: SecureStateDir keeps other accounts
+// out of the state folder.
+func SecureStateFiles(string) []string { return nil }
+
 // SecureStateDir makes the folder that holds the bridge's settings and keys,
 // refusing a link or another account's folder, and keeping others from
 // changing it. install says it is the install folder, which everyone may look

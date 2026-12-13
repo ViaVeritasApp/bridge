@@ -440,7 +440,7 @@ func runServiceProcess() error {
 // secureOwnFolders makes the service's folders the administrators' again as
 // it starts, before its settings are read: the install folder and those above
 // it when it runs the installed program (whose version it records), else the
-// folder its state is in.
+// folder its state is in and the files directly in it.
 func secureOwnFolders() ([]string, error) {
 	if exe, err := runningBinary(); err == nil {
 		if same, _ := sameFile(exe, config.InstalledBinary()); same {
@@ -451,5 +451,8 @@ func secureOwnFolders() ([]string, error) {
 			return notes, err
 		}
 	}
-	return nil, config.EnsureDir()
+	if err := config.EnsureDir(); err != nil || config.InInstallDir() {
+		return nil, err
+	}
+	return safefs.SecureStateFiles(config.Dir()), nil
 }

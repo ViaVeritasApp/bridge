@@ -50,14 +50,21 @@ const (
 )
 
 var (
-	configOf    = config.LoadOrDefaults
+	configFrom  atomic.Pointer[func() config.Config]
 	listedEvery = 2 * time.Second
 )
 
 // Register offers log views on reg; cfg is where the list of sources is read.
 func Register(reg *streams.Registry, cfg func() config.Config) {
-	configOf = cfg
+	configFrom.Store(&cfg)
 	reg.HandleChecked("logs", config.FeatureLogs, MaxViews, check, View)
+}
+
+func configOf() config.Config {
+	if cfg := configFrom.Load(); cfg != nil {
+		return (*cfg)()
+	}
+	return config.LoadOrDefaults()
 }
 
 // Levels, lowest first.

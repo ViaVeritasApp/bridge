@@ -11,6 +11,7 @@ package commands
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -225,6 +226,12 @@ func move(cfg config.Config, m Move) Item {
 	}
 
 	if dir := filepath.Dir(to); dir != "." {
+		switch err := foldersAsWritten(root, dir); {
+		case errors.Is(err, errOtherCapitals):
+			return fail(item, errInvalid, err)
+		case err != nil:
+			return fail(item, errFailed, err)
+		}
 		if err := root.MkdirAll(dir, 0o755); err != nil {
 			return fail(item, errFailed, err)
 		}
@@ -314,6 +321,54 @@ func prune(cfg config.Config, rel string) {
 	sort.Slice(dirs, func(i, j int) bool { return len(dirs[i]) > len(dirs[j]) })
 	for _, d := range dirs {
 		_ = removeEmptyDir(place.Root, d) // fails on a folder that isn't empty, which stays
+	}
+}
+
+var errOtherCapitals = errors.New("a folder by that name is there already with other capitals")
+
+// foldersAsWritten refuses a destination whose folders are on disk under other
+// capitals: on a case-insensitive disk the item would land in that folder while
+// Files names it as the move wrote it.
+func foldersAsWritten(root *os.Root, dir string) error {
+	parent := "."
+	for _, name := range strings.Split(dir, string(filepath.Separator)) {
+		next := filepath.Join(parent, name)
+		if _, err := root.Lstat(next); errors.Is(err, fs.ErrNotExist) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		found, err := hasEntry(root, parent, name)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return errOtherCapitals
+		}
+		parent = next
+	}
+	return nil
+}
+
+func hasEntry(root *os.Root, dir, name string) (bool, error) {
+	f, err := root.Open(dir)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	for {
+		names, err := f.Readdirnames(256)
+		for _, n := range names {
+			if n == name {
+				return true, nil
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
 	}
 }
 

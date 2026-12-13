@@ -448,7 +448,7 @@ caught up and stays silent.
 
 ## Build
 
-Requires **Go 1.25** (pure Go, `CGO_ENABLED=0`). CI runs `go vet`, `govulncheck`
+Requires **Go 1.27** (pure Go, `CGO_ENABLED=0`). CI runs `go vet`, `govulncheck`
 and the tests with the race detector.
 
 | Target | Description |

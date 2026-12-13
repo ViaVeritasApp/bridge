@@ -110,7 +110,7 @@ func Serve(ctx context.Context, cfg config.Config) error {
 
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
-	go watchTLSState(runCtx, cancelRun)
+	go watchTLSState(runCtx, cancelRun, config.Dir())
 
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -153,9 +153,9 @@ func Serve(ctx context.Context, cfg config.Config) error {
 // watchTLSState cancels runCtx when the on-disk cert fingerprint changes —
 // covering HTTP↔HTTPS transitions and cert swaps. Same-fingerprint renewals
 // need no restart; GetCertificate handles those.
-func watchTLSState(ctx context.Context, cancel context.CancelFunc) {
+func watchTLSState(ctx context.Context, cancel context.CancelFunc, dir string) {
 	const interval = 30 * time.Second
-	initial := tlsx.Fingerprint(config.Dir())
+	initial := tlsx.Fingerprint(dir)
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
@@ -163,7 +163,7 @@ func watchTLSState(ctx context.Context, cancel context.CancelFunc) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if tlsx.Fingerprint(config.Dir()) != initial {
+			if tlsx.Fingerprint(dir) != initial {
 				logx.Info("bridgesrv", "TLS state changed on disk; restarting listener")
 				cancel()
 				return

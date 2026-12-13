@@ -312,3 +312,57 @@ func TestCommandsRefuseAFolderThatMoved(t *testing.T) {
 		t.Error("the file the link leads to was deleted")
 	}
 }
+
+func caseInsensitive(t *testing.T) bool {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "probe"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := os.Lstat(filepath.Join(dir, "PROBE"))
+	return err == nil
+}
+
+// On a case-insensitive disk the file would land in "Archive" while Files names
+// it under "archive", and the two would never agree again.
+func TestMoveRefusesAFolderThereUnderOtherCapitals(t *testing.T) {
+	if !caseInsensitive(t) {
+		t.Skip("the disk tells capitals apart")
+	}
+	cfg, root := setup(t, "/Scans/a.pdf", "/Archive/old.pdf")
+	writeIndex(t, "/Data/Scans/a.pdf", "/Data/Archive/old.pdf")
+
+	r := Run(cfg, Command{ID: "60", Type: "move", Moves: []Move{{From: "/Data/Scans/a.pdf", To: "/Data/archive/2026/a.pdf"}}})
+	if r.Items[0].OK || r.Items[0].Error != errInvalid {
+		t.Fatalf("want invalid, got %+v", r.Items[0])
+	}
+	if !exists(root, "/Scans/a.pdf") {
+		t.Fatal("file moved although refused")
+	}
+	if entries, _ := os.ReadDir(filepath.Join(root, "Archive")); len(entries) != 1 {
+		t.Errorf("a folder was made under Archive: %v", entries)
+	}
+
+	if r := Run(cfg, Command{ID: "61", Type: "move", Moves: []Move{{From: "/Data/Scans/a.pdf", To: "/Data/Archive/2026/a.pdf"}}}); !r.Items[0].OK {
+		t.Fatalf("refused with the folder's own capitals: %+v", r.Items[0])
+	}
+	if !exists(root, "/Archive/2026/a.pdf") {
+		t.Error("file not moved")
+	}
+}
+
+func TestMoveRenamesByCapitalsAlone(t *testing.T) {
+	if !caseInsensitive(t) {
+		t.Skip("the disk tells capitals apart")
+	}
+	cfg, root := setup(t, "/Scans/a.pdf")
+	writeIndex(t, "/Data/Scans/a.pdf")
+	r := Run(cfg, Command{ID: "62", Type: "move", Moves: []Move{{From: "/Data/Scans/a.pdf", To: "/Data/Scans/A.pdf"}}})
+	if !r.Items[0].OK {
+		t.Fatalf("rename by capitals refused: %+v", r.Items[0])
+	}
+	names, _ := os.ReadDir(filepath.Join(root, "Scans"))
+	if len(names) != 1 || names[0].Name() != "A.pdf" {
+		t.Errorf("want A.pdf, got %v", names)
+	}
+}

@@ -393,6 +393,55 @@ func SecureStateDir(dir string, install bool) error {
 	return err
 }
 
+// SecureStateFiles keeps the files directly in a state folder outside the
+// install folder (an older bridge's, next to its program) to SYSTEM and
+// Administrators, as the service starts: one that was another account's
+// becomes Administrators', and a link or a file with other names is removed,
+// since its permissions are those of what it leads to. Its folders are left
+// as they are. Run without elevation, it does nothing.
+func SecureStateFiles(dir string) []string {
+	if !elevated() {
+		return nil
+	}
+	enablePrivileges()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return []string{dir + " couldn't be read: " + err.Error()}
+	}
+	var notes []string
+	for _, e := range entries {
+		path := filepath.Join(dir, e.Name())
+		h, fi, err := handle(path, windows.READ_CONTROL|windows.WRITE_DAC|windows.WRITE_OWNER|windows.FILE_READ_ATTRIBUTES)
+		if err != nil {
+			notes = append(notes, path+" couldn't be checked: "+err.Error())
+			continue
+		}
+		why := ""
+		switch {
+		case fi.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0:
+			why = "is a junction or a link"
+		case fi.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0:
+			windows.CloseHandle(h)
+			continue
+		case fi.NumberOfLinks > 1:
+			why = "has other names (hard links)"
+		}
+		if why != "" {
+			windows.CloseHandle(h)
+			notes = append(notes, removeEntry(path, why, true))
+			continue
+		}
+		if owner, err := ownerOf(h); err != nil || !trustedSID(owner) {
+			notes = append(notes, path+" belonged to an account that isn't an administrator: Administrators own it again")
+		}
+		if err := apply(h, privateFileSDDL); err != nil {
+			notes = append(notes, path+": "+err.Error())
+		}
+		windows.CloseHandle(h)
+	}
+	return notes
+}
+
 // ensureDir makes p with sddl, or gives an existing p sddl when someone other
 // than an administrator could change it.
 func ensureDir(p, sddl string) error {
@@ -407,8 +456,9 @@ func ensureDir(p, sddl string) error {
 	return err
 }
 
-// removeEntry takes out of the install folder what the bridge didn't put
-// there: a junction or a link itself, never what it leads to.
+// removeEntry takes out of one of the bridge's folders what the bridge didn't
+// put there: a junction, a link or a file's other name itself, never what it
+// leads to.
 func removeEntry(path, why string, link bool) string {
 	var err error
 	if link {
