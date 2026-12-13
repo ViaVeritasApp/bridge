@@ -130,10 +130,11 @@ func TestRefusesAFileReplacedSinceTheSync(t *testing.T) {
 	cfg, root := setup(t, "a.pdf", "secret.pdf")
 	index(t, cfg, root, "a.pdf", "secret.pdf")
 
-	if err := os.Remove(filepath.Join(root, "a.pdf")); err != nil {
+	// Written while a.pdf is there: Linux gives a deleted file's inode to the next new one.
+	if err := os.WriteFile(filepath.Join(root, "other"), []byte("other"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "other"), []byte("other"), 0o644); err != nil {
+	if err := os.Remove(filepath.Join(root, "a.pdf")); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Rename(filepath.Join(root, "other"), filepath.Join(root, "a.pdf")); err != nil {
