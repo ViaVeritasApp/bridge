@@ -28,6 +28,7 @@ type claimReq struct {
 
 type claimResp struct {
 	ID             string   `json:"id"`
+	Name           string   `json:"name"`
 	OrganizationID string   `json:"organizationId"`
 	AllowedOrigin  []string `json:"allowed_origin"`
 	ClientID       string   `json:"client_id"`
@@ -51,6 +52,21 @@ var (
 	ErrTooManyAttempts = errors.New("too many pairing attempts: wait a minute, then try again")
 )
 
+// MessageQuotaFull is the API's refusal when the organization has as many
+// bridges as its plan allows.
+const MessageQuotaFull = "auth.insufficient-quota"
+
+// RefusedError is any other refusal of a claim, with the API's code for it.
+type RefusedError struct {
+	Status      int
+	MessageCode string
+	Body        string
+}
+
+func (e *RefusedError) Error() string {
+	return fmt.Sprintf("claim failed (HTTP %d): %s", e.Status, e.Body)
+}
+
 func claimError(res *http.Response) error {
 	raw, _ := io.ReadAll(io.LimitReader(res.Body, 64<<10))
 	var answer struct {
@@ -63,26 +79,33 @@ func claimError(res *http.Response) error {
 	case answer.MessageCode == "general.too-many-requests", res.StatusCode == http.StatusTooManyRequests:
 		return ErrTooManyAttempts
 	}
-	return fmt.Errorf("claim failed (HTTP %d): %s", res.StatusCode, raw[:min(len(raw), 1024)])
+	return &RefusedError{Status: res.StatusCode, MessageCode: answer.MessageCode, Body: string(raw[:min(len(raw), 1024)])}
 }
 
-// Claim swaps a pairing code for a device row + config from ViaVeritas.
-func Claim(apiBaseURL, code, baseURL string) (config.Config, error) {
+// Name is the name a claim gives the bridge in ViaVeritas: this computer's.
+// "" when it has none, and the API names it then.
+func Name() string {
+	h, _ := os.Hostname()
+	return h
+}
+
+// Claim swaps a pairing code for a device row + config from ViaVeritas, and
+// the name ViaVeritas gave the bridge.
+func Claim(apiBaseURL, code, baseURL string) (config.Config, string, error) {
 	apiBaseURL = strings.TrimRight(apiBaseURL, "/")
 	cfg := config.Defaults()
 	cfg.APIBaseURL = apiBaseURL
 
-	hostname, _ := os.Hostname()
 	body, _ := json.Marshal(claimReq{
 		Code:    code,
 		BaseURL: baseURL,
-		Name:    hostname,
+		Name:    Name(),
 	})
 
 	url := apiBaseURL + "/bridges/claim"
 	req, err := http.NewRequest("POST", url, bytes.NewReader(body))
 	if err != nil {
-		return cfg, err
+		return cfg, "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
 
@@ -90,17 +113,17 @@ func Claim(apiBaseURL, code, baseURL string) (config.Config, error) {
 	client := httpx.Client(150 * time.Second)
 	res, err := client.Do(req)
 	if err != nil {
-		return cfg, fmt.Errorf("claim request failed: %w", err)
+		return cfg, "", fmt.Errorf("claim request failed: %w", err)
 	}
 	defer res.Body.Close()
 
 	if res.StatusCode >= 400 {
-		return cfg, claimError(res)
+		return cfg, "", claimError(res)
 	}
 
 	var parsed claimResp
 	if err := json.NewDecoder(res.Body).Decode(&parsed); err != nil {
-		return cfg, fmt.Errorf("invalid claim response: %w", err)
+		return cfg, "", fmt.Errorf("invalid claim response: %w", err)
 	}
 
 	cfg.BridgeID = parsed.ID
@@ -114,7 +137,7 @@ func Claim(apiBaseURL, code, baseURL string) (config.Config, error) {
 	cfg.TLSDomain = parsed.TLSDomain
 	cfg.Subdomain = parsed.Subdomain
 	if cfg.ClientID == "" || cfg.ClientSecret == "" {
-		return cfg, fmt.Errorf("claim response did not include client credentials")
+		return cfg, "", fmt.Errorf("claim response did not include client credentials")
 	}
 
 	// Persist the cert now when the API shipped it, so the bridge can boot
@@ -128,7 +151,7 @@ func Claim(apiBaseURL, code, baseURL string) (config.Config, error) {
 			logx.Warn("pair", "could not store TLS cert at claim time: %v (renewal cron will retry)", err)
 		}
 	}
-	return cfg, nil
+	return cfg, parsed.Name, nil
 }
 
 // lanIPv4 returns the machine's LAN IPv4 — the address other devices use to

@@ -6,7 +6,11 @@
 // (stream_ack, Window bytes at most unanswered); either ends it
 // (stream_close). A stream belongs to the socket it was opened on and ends with
 // it. What a stream may do is its kind's feature: a kind whose feature isn't
-// Effective is refused, and closed as soon as it stops being.
+// Effective is refused, and closed as soon as it stops being. A terminal, a
+// command or a log opened with p2p may also move its data and acks onto a
+// direct channel to the browser (direct.go), and one opened with record is
+// recorded by the bridge (Tap). A file read or written for the members' file
+// browser (file_get, file_put) goes on that channel only.
 package streams
 
 import (
@@ -56,6 +60,25 @@ const (
 	CodeIdle    = "idle"
 	CodeTimeout = "timeout"
 	CodeTooLong = "max_time"
+	// CodeBudget and CodeWindow: an AI session past its output budget, or past the window it was armed for.
+	CodeBudget = "budget"
+	CodeWindow = "window"
+	// CodeNoChannel and CodeChannelLost: a stream that goes on its direct
+	// channel only (a file read or written) got none in time, or lost it.
+	CodeNoChannel   = "no_channel"
+	CodeChannelLost = "channel_lost"
+)
+
+// Kinds of stream for an AI session's shell and its one-off commands (feature
+// ai_sessions), and for a member's file browser, the session its data channel
+// belongs to, and a file read or written over that channel (feature
+// files_remote). Their params are in internal/protocol.
+const (
+	KindAIShell = "ai_shell"
+	KindAIExec  = "ai_exec"
+	KindFiles   = "files"
+	KindFileGet = "file_get"
+	KindFilePut = "file_put"
 )
 
 // Refusal is a kind's check refusing a stream with a code of its own (a
@@ -99,6 +122,10 @@ type Open struct {
 	User   User            `json:"user"`
 	Params json.RawMessage `json:"params,omitempty"`
 	Window int             `json:"window,omitempty"`
+	// P2P: the browser may offer a data channel for the stream (rtc_offer).
+	P2P bool `json:"p2p,omitempty"`
+	// Record: the bridge records what the stream sends, and ViaVeritas records none of it.
+	Record bool `json:"record,omitempty"`
 }
 
 // OpenAnswer is stream_open's ack. Window is how much ViaVeritas may send
@@ -117,8 +144,10 @@ type dataMsg struct {
 }
 
 type ackMsg struct {
-	ID    string `json:"id"`
-	Bytes int    `json:"bytes"`
+	ID string `json:"id"`
+	// Bytes is room granted on a stream that doesn't go direct, and all that was
+	// read since it opened on one that does (p2p), so either path's newest wins.
+	Bytes int64 `json:"bytes"`
 	// Reset: whoever reads the stream lost what was in flight (it came back from
 	// a dropped connection), so all of the window is free again.
 	Reset bool `json:"reset,omitempty"`
@@ -147,6 +176,8 @@ type Info struct {
 	OpenedAt time.Time `json:"opened_at"`
 	BytesIn  int64     `json:"bytes_in"`
 	BytesOut int64     `json:"bytes_out"`
+	// Detail is what the kind's handler said of it (Describe): an AI session's who, why and until when.
+	Detail json.RawMessage `json:"detail,omitempty"`
 }
 
 type kind struct {
@@ -158,12 +189,13 @@ type kind struct {
 
 // Registry holds the kinds of stream this bridge offers and those open now.
 type Registry struct {
-	mu     sync.Mutex
-	kinds  map[string]kind
-	open   map[string]*Stream
-	sender Sender
-	ctx    context.Context
-	config func() config.Config
+	mu       sync.Mutex
+	kinds    map[string]kind
+	open     map[string]*Stream
+	sender   Sender
+	ctx      context.Context
+	config   func() config.Config
+	recorder func(id string) Tap
 }
 
 // New is an empty registry.
@@ -194,6 +226,14 @@ func (r *Registry) SetConfig(fn func() config.Config) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.config = fn
+}
+
+// SetRecorder is what records a stream opened with record: the stream's id
+// is its session's. Without one, or when it gives none, such a stream is refused.
+func (r *Registry) SetRecorder(fn func(id string) Tap) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.recorder = fn
 }
 
 // Attach takes a new socket: streams open on it from now on.
@@ -255,6 +295,19 @@ func (r *Registry) Open(o Open) OpenAnswer {
 	if !ok {
 		return OpenAnswer{Code: CodeUnknownKind, Message: "this bridge has no " + o.Kind + " streams"}
 	}
+	if o.Kind == KindFiles {
+		// The file browser's session carries no data: its transfers go direct, each a stream of its own.
+		o.P2P = false
+	}
+	if o.P2P && !directKinds[o.Kind] {
+		return OpenAnswer{Code: CodeInvalid, Message: "a " + o.Kind + " stream can't go direct"}
+	}
+	if o.Record && !recordKinds[o.Kind] {
+		return OpenAnswer{Code: CodeInvalid, Message: "a " + o.Kind + " stream isn't recorded by the bridge"}
+	}
+	if channelOnlyKinds[o.Kind] && (!o.P2P || o.Record) {
+		return OpenAnswer{Code: CodeInvalid, Message: "a " + o.Kind + " stream goes direct only, and is never recorded"}
+	}
 	if k.feature != "" {
 		if code, msg := refusal(r.config(), k.feature); code != "" {
 			return OpenAnswer{Code: code, Message: msg}
@@ -275,8 +328,18 @@ func (r *Registry) Open(o Open) OpenAnswer {
 		}
 	}
 
+	var tap Tap
+	if o.Record {
+		if r.recorder != nil {
+			tap = r.recorder(o.ID)
+		}
+		if tap == nil {
+			return OpenAnswer{Code: CodeUnavailable, Message: "this bridge can't record the session now"}
+		}
+	}
+
 	window := o.Window
-	if window <= 0 || window > 4*Window {
+	if window <= 0 || window > Window {
 		window = Window
 	}
 	ctx, cancel := context.WithCancel(r.ctx)
@@ -286,6 +349,13 @@ func (r *Registry) Open(o Open) OpenAnswer {
 		credit: window, window: window,
 		notify: make(chan struct{}, 1), creditNotify: make(chan struct{}, 1),
 		resizes: make(chan Size, 4), pending: map[uint64][]byte{},
+		p2p: o.P2P, tap: tap,
+	}
+	switch {
+	case channelOnlyKinds[o.Kind]:
+		s.channelOnly, s.chReady = true, make(chan struct{})
+	case o.P2P:
+		s.tail = make([]byte, 0, TailBytes)
 	}
 	r.open[o.ID] = s
 	logx.Info("streams", "opened %s stream %s for %s", o.Kind, short(o.ID), who(o.User))
@@ -305,6 +375,11 @@ func (r *Registry) Open(o Open) OpenAnswer {
 	}()
 	return OpenAnswer{OK: true, Window: Window}
 }
+
+// Refuses is why what runs under feature f may not run now (CodeFeatureOff or
+// CodePaused, with its message), or "": ViaVeritas maps the codes the same
+// wherever they come back.
+func Refuses(cfg config.Config, f config.Feature) (code, message string) { return refusal(cfg, f) }
 
 // refusal is why a stream of a kind under feature may not run now, or "".
 func refusal(cfg config.Config, f config.Feature) (code, message string) {
@@ -335,6 +410,10 @@ func (r *Registry) Data(raw json.RawMessage) {
 	if s == nil {
 		return
 	}
+	if s.channelOnly {
+		s.end(CodeFlow, "data for a stream that goes direct only came on the socket", nil)
+		return
+	}
 	if len(m.D) > base64.StdEncoding.EncodedLen(ChunkSize) {
 		s.end(CodeFlow, "a chunk was larger than a stream's chunks can be", nil)
 		return
@@ -357,8 +436,12 @@ func (r *Registry) Ack(raw json.RawMessage) {
 	if json.Unmarshal(raw, &m) != nil {
 		return
 	}
-	if s := r.get(m.ID); s != nil {
-		s.grant(m.Bytes, m.Reset)
+	if s := r.get(m.ID); s != nil && !s.channelOnly {
+		if s.p2p {
+			s.acked(m.Bytes, m.Reset)
+		} else {
+			s.grant(int(min(m.Bytes, int64(Window))), m.Reset)
+		}
 	}
 }
 
@@ -466,6 +549,7 @@ type Stream struct {
 	pending      map[uint64][]byte
 	pendingBytes int
 	remoteClosed bool
+	remoteCode   string
 	closed       bool
 	credit       int
 	window       int
@@ -478,6 +562,28 @@ type Stream struct {
 	finished sync.Once
 	bytesIn  atomic.Int64
 	bytesOut atomic.Int64
+	detail   atomic.Pointer[json.RawMessage]
+	endedAs  atomic.Pointer[string]
+
+	// A stream that goes direct (p2p), under mu: its channel while one is open,
+	// what it sent and what was acked of it (bytes since it opened), the pieces
+	// not acked yet, what it read and acked of what came in, and its newest output.
+	p2p     bool
+	ch      Channel
+	sent    int64
+	ackOut  int64
+	ackBase int64
+	unacked []piece
+	readAll int64
+	ackedIn int64
+	tail    []byte
+
+	// channelOnly: data and acks go on the channel and nowhere else; chReady
+	// closes once it has one.
+	channelOnly bool
+	chReady     chan struct{}
+
+	tap Tap
 }
 
 // Context ends when the stream does.
@@ -487,7 +593,30 @@ func (s *Stream) Context() context.Context { return s.ctx }
 func (s *Stream) Resizes() <-chan Size { return s.resizes }
 
 func (s *Stream) info() Info {
-	return Info{ID: s.ID, Kind: s.Kind, User: s.User, OpenedAt: s.OpenedAt, BytesIn: s.bytesIn.Load(), BytesOut: s.bytesOut.Load()}
+	i := Info{ID: s.ID, Kind: s.Kind, User: s.User, OpenedAt: s.OpenedAt, BytesIn: s.bytesIn.Load(), BytesOut: s.bytesOut.Load()}
+	if d := s.detail.Load(); d != nil {
+		i.Detail = *d
+	}
+	return i
+}
+
+// Describe is what the dashboard and the CLI show of the stream besides its
+// kind and who opened it.
+func (s *Stream) Describe(v any) {
+	if b, err := json.Marshal(v); err == nil {
+		raw := json.RawMessage(b)
+		s.detail.Store(&raw)
+	}
+}
+
+// EndedWith is the code this side closed the stream with (End, Enforce, the
+// handler's Close), or "" while it is open, and when ViaVeritas closed it or
+// the socket went.
+func (s *Stream) EndedWith() string {
+	if c := s.endedAs.Load(); c != nil {
+		return *c
+	}
+	return ""
 }
 
 func wake(ch chan struct{}) {
@@ -569,13 +698,21 @@ func (s *Stream) Read(p []byte) (int, error) {
 			}
 			s.queued -= n
 			s.consumed += n
+			s.readAll += int64(n)
 			grant := 0
 			if s.consumed >= ackEvery && !s.closed {
 				grant, s.consumed = s.consumed, 0
 			}
+			ch, all := s.ch, s.readAll
+			if grant > 0 && s.p2p {
+				s.ackedIn = all
+			}
 			s.mu.Unlock()
-			if grant > 0 {
-				_ = s.sender.Emit(s.sockCtx, "stream_ack", ackMsg{ID: s.ID, Bytes: grant}, true)
+			switch {
+			case grant > 0 && s.p2p:
+				s.sendAck(ch, all)
+			case grant > 0:
+				_ = s.sender.Emit(s.sockCtx, "stream_ack", ackMsg{ID: s.ID, Bytes: int64(grant)}, true)
 			}
 			return n, nil
 		}
@@ -599,6 +736,7 @@ func (s *Stream) Write(p []byte) (int, error) {
 	for len(p) > 0 {
 		n := min(len(p), ChunkSize)
 		var seq uint64
+		var ch Channel
 		for {
 			s.mu.Lock()
 			if s.closed || s.remoteClosed {
@@ -610,6 +748,10 @@ func (s *Stream) Write(p []byte) (int, error) {
 				s.credit -= n
 				seq = s.nextOut
 				s.nextOut++
+				if s.p2p {
+					s.keep(seq, p[:n])
+					ch = s.ch
+				}
 				s.mu.Unlock()
 				break
 			}
@@ -620,7 +762,10 @@ func (s *Stream) Write(p []byte) (int, error) {
 				return total, ErrClosed
 			}
 		}
-		if err := s.sender.Emit(s.ctx, "stream_data", dataMsg{ID: s.ID, Seq: seq, D: base64.StdEncoding.EncodeToString(p[:n])}, false); err != nil {
+		if s.tap != nil {
+			s.tap.Write(p[:n])
+		}
+		if err := s.sendPiece(ch, seq, p[:n]); err != nil {
 			return total, ErrClosed
 		}
 		s.bytesOut.Add(int64(n))
@@ -670,11 +815,31 @@ func (s *Stream) end(code, message string, exitCode *int) {
 		return
 	}
 	s.closed = true
-	tell := !s.remoteClosed
+	tell, remote := !s.remoteClosed, s.remoteCode
+	if tell {
+		s.endedAs.Store(&code)
+	}
+	// What is still on its way over the channel goes again on the socket, ahead of the close.
+	var again []piece
+	if s.ch != nil {
+		if !s.channelOnly {
+			again = append([]piece(nil), s.unacked...)
+		}
+		s.ch = nil
+	}
 	s.mu.Unlock()
 	if tell && s.sockCtx.Err() == nil {
+		for _, pc := range again {
+			_ = s.sender.Emit(s.sockCtx, "stream_data", dataMsg{ID: s.ID, Seq: pc.seq, D: base64.StdEncoding.EncodeToString(pc.data)}, false)
+		}
 		// Queued with the data, behind what the stream sent before it: as control it could overtake its last chunks.
 		_ = s.sender.Emit(s.sockCtx, "stream_close", closeMsg{ID: s.ID, Code: code, Message: message, ExitCode: exitCode, BytesIn: s.bytesIn.Load(), BytesOut: s.bytesOut.Load()}, false)
+	}
+	// ViaVeritas closed it: once its handler is done, the close goes back with
+	// ViaVeritas's code and what went each way, for its record. A close for
+	// a stream the bridge no longer has is let be, so this never answers itself.
+	if !tell && s.sockCtx.Err() == nil {
+		_ = s.sender.Emit(s.sockCtx, "stream_close", closeMsg{ID: s.ID, Code: remote, BytesIn: s.bytesIn.Load(), BytesOut: s.bytesOut.Load()}, false)
 	}
 	s.finish(code)
 }
@@ -687,7 +852,7 @@ func (s *Stream) closeRemote(code, message string) {
 		s.mu.Unlock()
 		return
 	}
-	s.remoteClosed = true
+	s.remoteClosed, s.remoteCode = true, code
 	s.mu.Unlock()
 	wake(s.notify)
 	why := "remote"
@@ -714,6 +879,9 @@ func (s *Stream) stop() {
 func (s *Stream) finish(why string) {
 	s.finished.Do(func() {
 		s.cancel()
+		if s.tap != nil {
+			s.tap.Close()
+		}
 		wake(s.notify)
 		wake(s.creditNotify)
 		s.r.remove(s)

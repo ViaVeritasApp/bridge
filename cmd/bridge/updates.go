@@ -19,7 +19,7 @@ func runUpdatesStatus(_ *cobra.Command, _ []string) error {
 		return err
 	}
 	fmt.Printf("Version:  %s\n", config.DefaultVersion)
-	fmt.Println("Updates:  only when someone asks: here (`bridge updates now`, the dashboard) or in ViaVeritas")
+	fmt.Println("Updates:  only when someone asks: here (`bridge update`, `bridge updates now`, the dashboard) or in ViaVeritas")
 	st, err := control.Ask()
 	if err != nil {
 		if errors.Is(err, control.ErrNotRunning) {
@@ -52,7 +52,11 @@ func runUpdatesNow(_ *cobra.Command, _ []string) error {
 	}
 	if err := control.UpdateNow(); err != nil {
 		if errors.Is(err, control.ErrNotRunning) {
-			return errors.New("the service isn't running: start it, or install the new version by hand")
+			return errors.New("the service isn't running: `bridge update` installs the latest release without it")
+		}
+		var refusal *selfupdate.Refusal
+		if errors.As(err, &refusal) && refusal.Code == selfupdate.CodeNoOffer {
+			return fmt.Errorf("%w; `bridge update` asks ViaVeritas for the latest release itself", err)
 		}
 		return err
 	}

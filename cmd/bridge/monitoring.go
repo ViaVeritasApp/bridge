@@ -13,6 +13,8 @@ import (
 	"bridge/internal/inventory"
 	"bridge/internal/logx"
 	"bridge/internal/metrics"
+	"bridge/internal/posture"
+	"bridge/internal/protocol"
 	"bridge/internal/speedtest"
 )
 
@@ -27,8 +29,9 @@ const liveAtMost = 2 * time.Minute
 // someone watches (each sent at once, kept while the socket is down; ViaVeritas
 // keeps them all), and a speedtest when asked. Each runs only while its feature does.
 type monitoring struct {
-	live   *config.Live
-	buffer metrics.Buffer
+	live    *config.Live
+	buffer  metrics.Buffer
+	posture *posture.Collector
 
 	invMu    sync.Mutex
 	inv      *inventory.Inventory
@@ -46,7 +49,12 @@ type monitoring struct {
 
 func newMonitoring(live *config.Live) *monitoring {
 	m := &monitoring{live: live, recheck: make(chan struct{}, 1), wake: make(chan struct{}, 1)}
+	m.posture = posture.NewCollector(func() (bool, bool) {
+		cfg := live.Get()
+		return cfg.Effective(config.FeatureInventory), cfg.Effective(config.FeatureInventoryPersonal)
+	}, sendPosture)
 	live.OnChange(func(old, next config.Config) {
+		m.posture.Changed()
 		for _, f := range []config.Feature{config.FeatureInventory, config.FeatureInventoryPersonal} {
 			if old.Effective(f) != next.Effective(f) {
 				if !next.Effective(f) {
@@ -69,28 +77,32 @@ func newMonitoring(live *config.Live) *monitoring {
 
 func (m *monitoring) run(ctx context.Context, p *program) {
 	p.run(func() { m.inventoryLoop(ctx) })
+	p.run(func() { m.posture.Run(ctx) })
 	p.run(func() { m.metricsLoop(ctx) })
 }
 
-// connected sends what ViaVeritas may have missed: the inventory, and the samples that waited.
+// connected sends what ViaVeritas may have missed: the inventory, the posture, and the samples that waited.
 func (m *monitoring) connected(ctx context.Context) {
 	m.invMu.Lock()
 	m.sentHash = ""
 	m.invMu.Unlock()
 	m.sendInventory()
+	m.posture.Connected()
 	m.flush()
+}
+
+func sendPosture(p protocol.Posture) error {
+	err := apisocket.Emit(protocol.EventPosture, p)
+	if errors.Is(err, apisocket.ErrTooLarge) {
+		logx.Warn("monitoring", "the %s posture wasn't sent: %v", p.Kind, err)
+	}
+	return err
 }
 
 func (m *monitoring) inventoryLoop(ctx context.Context) {
 	for {
-		cfg := m.live.Get()
-		if cfg.Effective(config.FeatureInventory) {
-			inv := inventory.Collect(ctx, cfg.Effective(config.FeatureInventoryPersonal), inventory.BridgeFacts{
-				Version: config.DefaultVersion, InstallDir: config.InstallDir(), PID: os.Getpid(),
-			})
-			m.invMu.Lock()
-			m.inv, m.invHash = &inv, inv.Hash()
-			m.invMu.Unlock()
+		if cfg := m.live.Get(); cfg.Effective(config.FeatureInventory) {
+			m.collectInventory(ctx, cfg)
 			m.sendInventory()
 		}
 		select {
@@ -102,6 +114,18 @@ func (m *monitoring) inventoryLoop(ctx context.Context) {
 	}
 }
 
+// collectInventory collects the inventory and keeps it, its hash answered.
+func (m *monitoring) collectInventory(ctx context.Context, cfg config.Config) string {
+	inv := inventory.Collect(ctx, cfg.Effective(config.FeatureInventoryPersonal), inventory.BridgeFacts{
+		Version: config.DefaultVersion, InstallDir: config.InstallDir(), PID: os.Getpid(),
+	})
+	hash := inv.Hash()
+	m.invMu.Lock()
+	m.inv, m.invHash = &inv, hash
+	m.invMu.Unlock()
+	return hash
+}
+
 func (m *monitoring) collectAgain() {
 	select {
 	case m.recheck <- struct{}{}:
@@ -109,29 +133,31 @@ func (m *monitoring) collectAgain() {
 	}
 }
 
-// sendInventory sends the inventory when ViaVeritas doesn't have this one yet.
-func (m *monitoring) sendInventory() {
+// sendInventory sends the inventory when ViaVeritas doesn't have this one yet,
+// answering whether it went now, or why it couldn't.
+func (m *monitoring) sendInventory() (bool, error) {
 	m.invMu.Lock()
 	inv, hash, sent := m.inv, m.invHash, m.sentHash
 	m.invMu.Unlock()
 	cfg := m.live.Get()
 	if inv == nil || hash == sent || !cfg.Effective(config.FeatureInventory) {
-		return
+		return false, nil
 	}
 	if inv.Personal != nil && !cfg.Effective(config.FeatureInventoryPersonal) {
 		m.collectAgain()
-		return
+		return false, nil
 	}
 	if err := apisocket.Emit("inventory", map[string]any{"hash": hash, "inventory": inv}); err != nil {
 		if errors.Is(err, apisocket.ErrTooLarge) {
 			logx.Warn("monitoring", "the inventory wasn't sent: %v", err)
 		}
-		return
+		return false, err
 	}
 	m.invMu.Lock()
 	m.sentHash = hash
 	m.invMu.Unlock()
 	logx.Debug("monitoring", "sent the inventory")
+	return true, nil
 }
 
 // metricsLoop samples the computer and sends each sample at once: every

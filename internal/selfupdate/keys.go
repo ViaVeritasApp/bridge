@@ -11,7 +11,7 @@ import (
 // public half goes here, its private half into the release workflow's
 // BRIDGE_UPDATE_SIGNING_KEY secret and nowhere else. Until a key is here, this
 // build never updates itself.
-var trustedKeys = []string{}
+var trustedKeys = []string{"Ntz9eVFeJ7M2EUCeAsCsfMug/2Yg/RBfokp2o3X/i5A="}
 
 // TrustedKeys are the keys this build takes a release's signature from.
 func TrustedKeys() []ed25519.PublicKey {

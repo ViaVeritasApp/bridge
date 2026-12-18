@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -12,6 +13,8 @@ import (
 	"bridge/internal/control"
 	"bridge/internal/logx"
 	"bridge/internal/platform"
+	"bridge/internal/streams"
+	"bridge/internal/terminal"
 	"bridge/internal/utils"
 )
 
@@ -144,7 +147,18 @@ func runSessionsList(_ *cobra.Command, _ []string) error {
 		if by == "" {
 			by = "ViaVeritas"
 		}
+		var session terminal.AISession
+		if s.Kind == streams.KindAIShell && json.Unmarshal(s.Detail, &session) == nil && session.ArmedBy != "" {
+			by = session.ArmedBy
+		}
 		fmt.Printf("%-38s %-10s %-30s %s\n", utils.Printable(s.ID, false), utils.Printable(s.Kind, false), utils.Printable(by, false), s.OpenedAt.Local().Format(time.DateTime))
+		if session.SessionID != "" {
+			fmt.Printf("  AI session %s, until %s", utils.Printable(session.SessionID, false), session.EndsAt.Local().Format(time.DateTime))
+			if session.Reason != "" {
+				fmt.Printf(": %s", utils.Printable(session.Reason, false))
+			}
+			fmt.Println()
+		}
 	}
 	return nil
 }

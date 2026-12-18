@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -108,10 +109,16 @@ func EmitAck(ctx context.Context, event string, data any, timeout time.Duration)
 // event's ack when the API asked for one. It runs in a goroutine of its own.
 type Handler func(ctx context.Context, data json.RawMessage) any
 
+// A ThenHandler answers as a Handler does; then, what it returned runs once the
+// answer is queued, so what then sends goes after it (a WebRTC answer's
+// candidates after the answer).
+type ThenHandler func(ctx context.Context, data json.RawMessage) (answer any, then func())
+
 var (
-	hooksMu  sync.Mutex
-	handlers = map[string]Handler{}
-	onConn   []func(ctx context.Context)
+	hooksMu      sync.Mutex
+	handlers     = map[string]Handler{}
+	thenHandlers = map[string]ThenHandler{}
+	onConn       []func(ctx context.Context)
 )
 
 // Handle answers an event the API sends.
@@ -121,6 +128,13 @@ func Handle(event string, h Handler) {
 	handlers[event] = h
 }
 
+// HandleThen answers an event the API sends with h.
+func HandleThen(event string, h ThenHandler) {
+	hooksMu.Lock()
+	defer hooksMu.Unlock()
+	thenHandlers[event] = h
+}
+
 // OnConnect runs fn each time the socket connects, in a goroutine of its own,
 // with a context that ends with the connection.
 func OnConnect(fn func(ctx context.Context)) {
@@ -128,6 +142,12 @@ func OnConnect(fn func(ctx context.Context)) {
 	defer hooksMu.Unlock()
 	onConn = append(onConn, fn)
 }
+
+// connects counts the connections made since the bridge started.
+var connects atomic.Int64
+
+// Reconnects is how often the socket connected again since the bridge started.
+func Reconnects() int { return int(max(connects.Load()-1, 0)) }
 
 // CurrentStatus is the socket as it stands now.
 func CurrentStatus() Status {
@@ -460,6 +480,7 @@ func serveConn(ctx context.Context, cfg config.Config) error {
 connected:
 	logx.Ok("apisocket", "socket connected (%s)", namespace)
 	setStatus(Status{Connected: true, Since: time.Now().UTC().Format(time.RFC3339)})
+	connects.Add(1)
 
 	c := newConn(ws)
 	c.bridgeID, c.clientID = cfg.BridgeID, cfg.ClientID
@@ -619,16 +640,25 @@ func handle(ctx context.Context, c *conn, e event) {
 		logx.Warn("apisocket", "the API refused a message: %s", trunc(e.data))
 	default:
 		hooksMu.Lock()
-		h := handlers[e.name]
+		h, th := handlers[e.name], thenHandlers[e.name]
 		hooksMu.Unlock()
-		if h == nil {
+		var answer any
+		var then func()
+		switch {
+		case th != nil:
+			answer, then = th(ctx, e.data)
+		case h != nil:
+			answer = h(ctx, e.data)
+		default:
 			return
 		}
-		answer := h(ctx, e.data)
 		if e.ackID != "" {
 			if err := c.answer(ctx, e.ackID, answer); err != nil {
 				logx.Warn("apisocket", "could not answer %s: %v", e.name, err)
 			}
+		}
+		if then != nil {
+			then()
 		}
 	}
 }

@@ -7,7 +7,10 @@
 // session that should run as them is refused.
 package terminal
 
-import "errors"
+import (
+	"errors"
+	"syscall"
+)
 
 // ErrNobody: the sessions run as the person signed in, and nobody is.
 var ErrNobody = errors.New("nobody is signed in at this computer: someone has to be, or its sessions must run as its administrator")
@@ -31,3 +34,7 @@ type Account struct {
 
 // Label names the account to ViaVeritas and in the log.
 func (a *Account) Label() string { return a.Name }
+
+// ProcAttr starts a program of the bridge's own (its file helper) as the
+// account, leading a process group of its own on Unix so ending it ends all of it.
+func (a *Account) ProcAttr() *syscall.SysProcAttr { return a.sysProcAttr(true) }

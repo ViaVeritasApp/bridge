@@ -124,10 +124,34 @@ func TestDataIsControlLast(t *testing.T) {
 	if e.control {
 		t.Fatal("stream data must queue behind control messages")
 	}
-	r.Close(json.RawMessage(`{"id":"s1"}`))
-	f.none(t, "stream_close") // ViaVeritas closed it: nothing to tell back
+	r.Close(json.RawMessage(`{"id":"s1","code":"stopped"}`))
+	// ViaVeritas closed it: the close goes back once, with its code and the bytes.
+	var c closeMsg
+	_ = json.Unmarshal(f.next(t, "stream_close").data, &c)
+	if c.ID != "s1" || c.Code != "stopped" || c.BytesIn != 1 || c.BytesOut != 1 {
+		t.Fatalf("close back %+v", c)
+	}
 	if len(r.List()) != 0 {
 		t.Fatal("a closed stream is still listed")
+	}
+	// A close for a stream that is gone is let be: nothing answers it.
+	r.Close(json.RawMessage(`{"id":"s1","code":"stopped"}`))
+	f.none(t, "stream_close")
+}
+
+func TestOnlyTerminalsAndCommandsAreRecorded(t *testing.T) {
+	r, _ := setup(t, config.Defaults())
+	r.SetRecorder(func(string) Tap { return nil })
+	for _, kind := range []string{"logs", KindFileGet} {
+		r.Handle(kind, "", 0, func(*Stream) error { return nil })
+	}
+	if a := r.Open(Open{ID: "l1", Kind: "echo", P2P: true}); a.OK || a.Code != CodeInvalid {
+		t.Fatalf("an echo stream direct: %+v", a)
+	}
+	for _, kind := range []string{"logs", KindFileGet} {
+		if a := r.Open(Open{ID: "r-" + kind, Kind: kind, P2P: true, Record: true}); a.OK || a.Code != CodeInvalid {
+			t.Errorf("%s recorded: %+v", kind, a)
+		}
 	}
 }
 
@@ -432,5 +456,39 @@ func TestWhoEscapesControlCharacters(t *testing.T) {
 	got := who(User{Name: "Anna\n[bridge] OK", Email: "a@x\x1b[2J"})
 	if strings.ContainsAny(got, "\n\x1b") {
 		t.Fatalf("who = %q", got)
+	}
+}
+
+// The dashboard lists what a handler said of its stream, and the handler learns
+// how this side ended it; a close from ViaVeritas leaves that empty.
+func TestDescribeAndEndedWith(t *testing.T) {
+	r, _ := setup(t, config.Defaults())
+	got := make(chan string, 2)
+	r.Handle("wait", "", 0, func(s *Stream) error {
+		s.Describe(map[string]string{"session_id": "a1"})
+		<-s.Context().Done()
+		got <- s.EndedWith()
+		return nil
+	})
+	r.Open(Open{ID: "w1", Kind: "wait"})
+	deadline := time.Now().Add(time.Second)
+	for {
+		if l := r.List(); len(l) == 1 && string(l[0].Detail) == `{"session_id":"a1"}` {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("list = %+v", r.List())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	r.End("w1", CodeEnded, "ended on the computer")
+	if code := <-got; code != CodeEnded {
+		t.Fatalf("ended with %q", code)
+	}
+	r.Open(Open{ID: "w2", Kind: "wait"})
+	raw, _ := json.Marshal(closeMsg{ID: "w2", Code: CodeDone})
+	r.Close(raw)
+	if code := <-got; code != "" {
+		t.Fatalf("a close from ViaVeritas: %q", code)
 	}
 }

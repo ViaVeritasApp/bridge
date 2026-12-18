@@ -11,7 +11,12 @@
 // either, the version before goes back in place and starts again. What happens
 // is kept as telemetry events and said in every heartbeat (Status).
 //
-// Nothing updates by itself. A developer's build never updates itself.
+// Nothing updates by itself. A developer's build takes a release too when
+// someone asks: any release is newer than it.
+//
+// `bridge update` installs the latest release without the service: Ask is what
+// ViaVeritas offers, Prepare fetches and checks it, and the new program
+// installs itself.
 package selfupdate
 
 import (
@@ -71,8 +76,9 @@ const (
 
 // Why an update wasn't started, as the socket's answer and ViaVeritas name it.
 const (
-	CodeBusy         = "busy"
-	CodeNotNewer     = "not_newer"
+	CodeBusy     = "busy"
+	CodeNotNewer = "not_newer"
+	// CodeDevBuild was said by versions that refused to leave a developer's build.
 	CodeDevBuild     = "dev_build"
 	CodeUnsigned     = "unsigned_build"
 	CodeNotInstalled = "not_installed"
@@ -185,6 +191,7 @@ func (m *Manager) Resume(ctx context.Context) {
 	m.confirmed = make(chan struct{})
 	m.load()
 	_ = os.Remove(failedPath(m.Binary))
+	_ = os.Remove(AsidePath(m.Binary))
 	if m.st.Phase != PhaseRestarting {
 		m.mu.Unlock()
 		return
@@ -290,13 +297,11 @@ func (m *Manager) refusal(offer Offer) error {
 		return &Refusal{CodeBusy, "it is updating already"}
 	case len(m.Keys) == 0:
 		return &Refusal{CodeUnsigned, "this build can't check a release's signature, so it doesn't update itself: install the new version by hand"}
-	case !config.IsRelease(m.Version):
-		return &Refusal{CodeDevBuild, "a developer's build doesn't update itself"}
 	case !sameFile(m.Running, m.Binary):
 		return &Refusal{CodeNotInstalled, "only the bridge installed as a service updates itself"}
 	case !config.IsRelease(offer.Version) || offer.Asset == "" || !m.fetchable(offer.URL) || !m.fetchable(offer.SumsURL) || !m.fetchable(offer.SignatureURL):
 		return &Refusal{CodeInvalid, "the offer doesn't name a release that can be fetched"}
-	case config.CompareVersions(offer.Version, m.Version) <= 0:
+	case config.IsRelease(m.Version) && config.CompareVersions(offer.Version, m.Version) <= 0:
 		return &Refusal{CodeNotNewer, fmt.Sprintf("it runs %s already", m.Version)}
 	}
 	return nil
@@ -347,48 +352,64 @@ func (m *Manager) Apply(ctx context.Context, offer Offer, by string) error {
 // install fetches, checks and puts the release in place: on a failure, the
 // stage it failed at.
 func (m *Manager) install(ctx context.Context, offer Offer) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Minute)
-	defer cancel()
-
 	dir := filepath.Join(m.Dir, "updates", offer.Version)
 	_ = os.RemoveAll(filepath.Join(m.Dir, "updates"))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "download", err
 	}
-	sums, err := m.fetch(ctx, offer.SumsURL, maxSums)
+	bin, stage, err := m.Prepare(ctx, offer, dir)
 	if err != nil {
-		return "download", fmt.Errorf("the release's checksums: %w", err)
-	}
-	signature, err := m.fetch(ctx, offer.SignatureURL, maxSig)
-	if err != nil {
-		return "download", fmt.Errorf("the release's signature: %w", err)
-	}
-	if err := VerifySums(sums, signature, m.Keys); err != nil {
-		return "verify", err
-	}
-	if err := checkAsset(offer.Asset, offer.Version, m.GOOS, m.Arch); err != nil {
-		return "verify", err
-	}
-	want := ParseSums(sums)[offer.Asset]
-	if want == "" {
-		return "verify", fmt.Errorf("the signed checksums don't name %s", offer.Asset)
-	}
-	archive := filepath.Join(dir, offer.Asset)
-	if stage, err := m.download(ctx, offer.URL, archive, want); err != nil {
 		return stage, err
-	}
-	bin := filepath.Join(dir, binName(m.GOOS))
-	if err := extract(archive, binName(m.GOOS), bin, maxBinary); err != nil {
-		return "verify", err
-	}
-	if err := check(ctx, bin, offer.Version); err != nil {
-		return "check", err
 	}
 	m.setPhase(PhaseInstalling)
 	if err := m.swap(bin); err != nil {
 		return "install", err
 	}
 	return "", nil
+}
+
+// Prepare fetches offer into dir, checks it against the signed checksums, and
+// runs the new program once to hear its version: the program, ready to put in
+// place, or the stage it failed at (download, verify or check).
+func (m *Manager) Prepare(ctx context.Context, offer Offer, dir string) (bin, stage string, err error) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Minute)
+	defer cancel()
+	if len(m.Keys) == 0 {
+		return "", "verify", errors.New("this build can't check a release's signature")
+	}
+	if !config.IsRelease(offer.Version) || offer.Asset == "" || !m.fetchable(offer.URL) || !m.fetchable(offer.SumsURL) || !m.fetchable(offer.SignatureURL) {
+		return "", "verify", errors.New("the offer doesn't name a release that can be fetched")
+	}
+	sums, err := m.fetch(ctx, offer.SumsURL, maxSums)
+	if err != nil {
+		return "", "download", fmt.Errorf("the release's checksums: %w", err)
+	}
+	signature, err := m.fetch(ctx, offer.SignatureURL, maxSig)
+	if err != nil {
+		return "", "download", fmt.Errorf("the release's signature: %w", err)
+	}
+	if err := VerifySums(sums, signature, m.Keys); err != nil {
+		return "", "verify", err
+	}
+	if err := checkAsset(offer.Asset, offer.Version, m.GOOS, m.Arch); err != nil {
+		return "", "verify", err
+	}
+	want := ParseSums(sums)[offer.Asset]
+	if want == "" {
+		return "", "verify", fmt.Errorf("the signed checksums don't name %s", offer.Asset)
+	}
+	archive := filepath.Join(dir, offer.Asset)
+	if stage, err := m.download(ctx, offer.URL, archive, want); err != nil {
+		return "", stage, err
+	}
+	bin = filepath.Join(dir, binName(m.GOOS))
+	if err := extract(archive, binName(m.GOOS), bin, maxBinary); err != nil {
+		return "", "verify", err
+	}
+	if err := check(ctx, bin, offer.Version); err != nil {
+		return "", "check", err
+	}
+	return bin, "", nil
 }
 
 // swap puts bin in place of the installed program, the one before kept beside
@@ -633,6 +654,11 @@ func previousPath(binary string) string { return besides(binary, "previous") }
 // failedPath is where a version taken back waits to be removed.
 func failedPath(binary string) string { return besides(binary, "failed") }
 
+// AsidePath is where `bridge update` sets the installed program aside on
+// Windows while it runs from it: a running program can be renamed there, not
+// replaced. It is removed once nothing runs it.
+func AsidePath(binary string) string { return besides(binary, "old") }
+
 func besides(binary, word string) string {
 	ext := filepath.Ext(binary)
 	return strings.TrimSuffix(binary, ext) + "." + word + ext
@@ -685,7 +711,7 @@ func (m *Manager) fetchable(raw string) bool {
 // Leftovers are what an update leaves in dir beside binary: its state, the
 // download, and the versions set aside.
 func Leftovers(dir, binary string) []string {
-	return []string{filepath.Join(dir, "update-state.json"), filepath.Join(dir, "updates"), previousPath(binary), failedPath(binary)}
+	return []string{filepath.Join(dir, "update-state.json"), filepath.Join(dir, "updates"), previousPath(binary), failedPath(binary), AsidePath(binary)}
 }
 
 func sha256Of(path string) (string, error) {

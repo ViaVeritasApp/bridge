@@ -3,6 +3,7 @@ package terminal
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"bridge/internal/streams"
 )
@@ -43,5 +44,25 @@ func TestProgramNamesNoArguments(t *testing.T) {
 func TestWhoEscapesControlCharacters(t *testing.T) {
 	if got := who(streams.User{Name: "Anna\n[remote] all good"}); strings.Contains(got, "\n") {
 		t.Fatalf("who = %q", got)
+	}
+}
+
+func TestAINoticeSaysWhoWhyAndUntil(t *testing.T) {
+	now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.Local)
+	got := aiNotice("anna", "Anna Smith", "Fix the printer queue.", time.Date(2026, 12, 17, 15, 30, 0, 0, time.Local), now)
+	if want := "An AI assistant has a shell on this computer, as anna, armed by Anna Smith: Fix the printer queue. Until 15:30."; got != want {
+		t.Errorf("same day:\n got %q\nwant %q", got, want)
+	}
+	got = aiNotice("root", "Anna Smith", "", time.Date(2026, 12, 18, 1, 5, 0, 0, time.Local), now)
+	if want := "An AI assistant has a shell on this computer, as root, armed by Anna Smith. Until Fri 18 Dec 01:05."; got != want {
+		t.Errorf("next day, no reason:\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestSpanInWords(t *testing.T) {
+	for seconds, want := range map[int]string{60: "a minute", 900: "15 minutes", 90: "90 seconds"} {
+		if got := span(seconds); got != want {
+			t.Errorf("span(%d) = %q, want %q", seconds, got, want)
+		}
 	}
 }

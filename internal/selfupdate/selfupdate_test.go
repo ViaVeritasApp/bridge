@@ -199,9 +199,6 @@ func TestRefusals(t *testing.T) {
 	if got := code(f.manager("v0.2.0", rel.srv.Client()).Now(&rel.offer, ByPortal)); got != CodeNotNewer {
 		t.Errorf("same version: %s", got)
 	}
-	if got := code(f.manager("v0.1.0-dev+abc", rel.srv.Client()).Now(&rel.offer, ByPortal)); got != CodeDevBuild {
-		t.Errorf("a developer's build: %s", got)
-	}
 	unsigned := f.manager("v0.1.0", rel.srv.Client())
 	unsigned.Keys = nil
 	if got := code(unsigned.Now(&rel.offer, ByPortal)); got != CodeUnsigned {
@@ -374,5 +371,80 @@ func TestOnlyWhenAsked(t *testing.T) {
 	}
 	if f.installed(t) != "v0.2.0" {
 		t.Fatalf("installed %s when asked", f.installed(t))
+	}
+}
+
+func TestADevelopersBuildTakesARelease(t *testing.T) {
+	f := newFixture(t, "v0.1.0-dev+abc")
+	rel := publish(t, "v0.2.0", "v0.2.0", f.key, false)
+	m := f.manager("v0.1.0-dev+abc", rel.srv.Client())
+	if err := m.Apply(context.Background(), rel.offer, ByPortal); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if f.installed(t) != "v0.2.0" || f.restarted.Load() != 1 {
+		t.Fatalf("installed %s, restarted %d", f.installed(t), f.restarted.Load())
+	}
+}
+
+func TestPrepareLeavesTheInstalledProgram(t *testing.T) {
+	f := newFixture(t, "v0.1.0")
+	rel := publish(t, "v0.2.0", "v0.2.0", f.key, false)
+	m := f.manager("v0.1.0", rel.srv.Client())
+	bin, stage, err := m.Prepare(context.Background(), rel.offer, t.TempDir())
+	if err != nil {
+		t.Fatalf("Prepare: %v (%s)", err, stage)
+	}
+	if b, _ := os.ReadFile(bin); !strings.Contains(string(b), "v0.2.0") || f.installed(t) != "v0.1.0" || f.restarted.Load() != 0 {
+		t.Fatalf("prepared %q, installed %s", b, f.installed(t))
+	}
+
+	tampered := publish(t, "v0.2.0", "v0.2.0", f.key, true)
+	if _, stage, err := f.manager("v0.1.0", tampered.srv.Client()).Prepare(context.Background(), tampered.offer, t.TempDir()); err == nil || stage != "verify" {
+		t.Fatalf("a changed archive: %v (%s)", err, stage)
+	}
+	_, other, _ := ed25519.GenerateKey(rand.Reader)
+	foreign := publish(t, "v0.2.0", "v0.2.0", other, false)
+	if _, stage, err := f.manager("v0.1.0", foreign.srv.Client()).Prepare(context.Background(), foreign.offer, t.TempDir()); err == nil || stage != "verify" {
+		t.Fatalf("signed by another key: %v (%s)", err, stage)
+	}
+	lying := publish(t, "v0.2.0", "v0.1.9", f.key, false)
+	if _, stage, err := f.manager("v0.1.0", lying.srv.Client()).Prepare(context.Background(), lying.offer, t.TempDir()); err == nil || stage != "check" {
+		t.Fatalf("a program saying another version: %v (%s)", err, stage)
+	}
+}
+
+func TestAsk(t *testing.T) {
+	var asked string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/bridges/releases/update", func(w http.ResponseWriter, r *http.Request) {
+		asked = r.URL.RawQuery
+		switch r.URL.Query().Get("version") {
+		case "v1.0.0":
+			_, _ = w.Write([]byte(`{"offer":null}`))
+		case "broken":
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"message":"the bridge's releases can't be read now","message_code":"bridge.releases-unavailable"}`))
+		default:
+			_, _ = w.Write([]byte(`{"offer":{"version":"v1.0.0","asset":"bridge_v1.0.0_linux_amd64.tar.gz","url":"https://github.com/a","sums_url":"https://github.com/s","signature_url":"https://github.com/g","size":5}}`))
+		}
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	offer, err := Ask(context.Background(), srv.URL+"/api/", "", "linux", "amd64")
+	if err != nil || offer == nil || offer.Version != "v1.0.0" || offer.Size != 5 {
+		t.Fatalf("nothing installed: %+v, %v", offer, err)
+	}
+	if asked != "arch=amd64&os=linux" {
+		t.Fatalf("asked %q", asked)
+	}
+	if offer, err := Ask(context.Background(), srv.URL+"/api", "v1.0.0", "linux", "amd64"); err != nil || offer != nil {
+		t.Fatalf("the latest installed: %+v, %v", offer, err)
+	}
+	if _, err := Ask(context.Background(), srv.URL+"/api", "broken", "linux", "amd64"); err == nil || !strings.Contains(err.Error(), "can't be read now") {
+		t.Fatalf("a refusal: %v", err)
+	}
+	if _, err := Ask(context.Background(), "ftp://example.com", "", "linux", "amd64"); err == nil {
+		t.Fatal("an address that isn't http(s) was asked")
 	}
 }

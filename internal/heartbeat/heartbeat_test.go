@@ -2,10 +2,12 @@ package heartbeat
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -120,5 +122,24 @@ func TestSetSyncResultKeepsTheOutcomeOverARateLimit(t *testing.T) {
 	SetSyncResult(&httpx.RateLimited{Wait: time.Minute})
 	if got := SyncResult(); got != nil {
 		t.Errorf("SyncResult = %v, want nil kept over the 429", got)
+	}
+}
+
+func TestParseICEServers(t *testing.T) {
+	for _, c := range []struct {
+		raw  string
+		want []string
+		ok   bool
+	}{
+		{`["stun:stun.viaveritas.app:3478"]`, []string{"stun:stun.viaveritas.app:3478"}, true},
+		{`[{"urls":["stun:a:3478","turn:b:3478"]},{"urls":"stun:c:3478"}]`, []string{"stun:a:3478", "stun:c:3478"}, true},
+		{`["stun:a:3478","stun:a:3478","turns:x"]`, []string{"stun:a:3478"}, true},
+		{`[]`, []string{}, true},
+		{`"stun:a"`, nil, false},
+	} {
+		got, ok := parseICEServers(json.RawMessage(c.raw))
+		if ok != c.ok || !slices.Equal(got, c.want) {
+			t.Errorf("%s = %q, %v", c.raw, got, ok)
+		}
 	}
 }

@@ -48,6 +48,10 @@ func installProgram(force bool, migrateFrom string) error {
 	}
 	for _, p := range selfupdate.Leftovers(dir, target) {
 		if err := os.RemoveAll(p); err != nil {
+			if p == selfupdate.AsidePath(target) {
+				// `bridge update` still runs from it: the service removes it as it starts.
+				continue
+			}
 			return fmt.Errorf("remove %s: %w", p, err)
 		}
 	}

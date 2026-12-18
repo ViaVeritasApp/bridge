@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"bridge/internal/config"
+	"bridge/internal/fileops"
 	"bridge/internal/logx"
 	"bridge/internal/platform"
 )
@@ -40,14 +41,7 @@ func main() {
 		return nil
 	}
 
-	installCmd := &cobra.Command{
-		Use:   "install",
-		Short: "Install the bridge in " + config.InstallDir() + " and run it as a system service",
-		RunE:  runInstall,
-	}
-	installCmd.Flags().Bool("force", false, "replace an installed bridge even when it is newer")
-	installCmd.Flags().String("migrate-from", "", "bring in the pairing and synced folders of a bridge set up in this folder; its remote features, run_as, log sources and notices start from their defaults")
-	root.AddCommand(installCmd)
+	root.AddCommand(newInstallCmd())
 
 	root.AddCommand(&cobra.Command{
 		Use:   "restart",
@@ -95,12 +89,13 @@ func main() {
 		RunE:  runFeatureSet(false),
 	})
 	root.AddCommand(featuresCmd)
+	root.AddCommand(updateCommand())
 	root.AddCommand(updatesCommand())
 	root.AddCommand(logSourcesCommand())
 
 	root.AddCommand(&cobra.Command{
 		Use:   "pause",
-		Short: "Pause all remote access (terminal, commands, connections into the network, logs) until resumed",
+		Short: "Pause all remote access (terminal, commands, connections into the network, logs, files, AI sessions) until resumed",
 		Args:  cobra.NoArgs,
 		RunE:  runPause(true),
 	})
@@ -202,6 +197,7 @@ func main() {
 		Hidden: true,
 		RunE:   func(_ *cobra.Command, _ []string) error { return runServiceProcess() },
 	})
+	root.AddCommand(remoteFilesCommand())
 
 	root.AddCommand(&cobra.Command{
 		Use:   "status",
@@ -251,7 +247,11 @@ func main() {
 		if !errors.Is(err, platform.ErrNotElevated) {
 			logx.Error("bridge", "%v", err)
 		}
-		os.Exit(1)
+		var exit *exitError
+		if errors.As(err, &exit) {
+			os.Exit(exit.code)
+		}
+		os.Exit(exitFailed)
 	}
 }
 
@@ -260,7 +260,7 @@ func main() {
 // installation's settings, not those its service runs on.
 func warnLegacyState(cmd *cobra.Command) {
 	switch cmd.Name() {
-	case "version", "service", "help", "completion":
+	case "version", "service", "help", "completion", fileops.HelperCommand:
 		return
 	case "install":
 		if from, _ := cmd.Flags().GetString("migrate-from"); from != "" {

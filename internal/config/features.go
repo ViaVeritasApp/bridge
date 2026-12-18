@@ -18,43 +18,60 @@ const (
 	// anything on the computer as the same account, so one switch says so.
 	FeatureTerminal Feature = "terminal"
 	FeatureProxy    Feature = "proxy"
+	// FeatureFilesRemote is working on the computer's files from ViaVeritas
+	// (reading, finding, writing, transfers); FeatureFiles is only syncing folders.
+	FeatureFilesRemote Feature = "files_remote"
+	// FeatureAISessions lets an AI assistant hold a shell, for the window a member armed it.
+	FeatureAISessions Feature = "ai_sessions"
 )
 
 // Features is every feature, in the order the dashboard and the portal list them.
 var Features = []Feature{
 	FeatureFiles, FeatureInventory, FeatureInventoryPersonal, FeatureMetrics, FeatureSpeedtest,
-	FeatureLogs, FeatureTerminal, FeatureProxy,
+	FeatureLogs, FeatureTerminal, FeatureProxy, FeatureFilesRemote, FeatureAISessions,
 }
 
 // Built is what this version of the bridge can do: the others are kept in its
 // settings as they were switched, and offered once a version has them.
-var Built = []Feature{FeatureFiles, FeatureInventory, FeatureInventoryPersonal, FeatureMetrics, FeatureSpeedtest, FeatureLogs, FeatureTerminal, FeatureProxy}
+var Built = []Feature{FeatureFiles, FeatureInventory, FeatureInventoryPersonal, FeatureMetrics, FeatureSpeedtest, FeatureLogs, FeatureTerminal, FeatureProxy, FeatureFilesRemote, FeatureAISessions}
 
 // CapabilityUpdates says this version installs a new release when someone asks
 // (here or in ViaVeritas). It is no switch: nothing updates by itself, and what
 // happens to the bridge (its telemetry) is always told.
 const CapabilityUpdates = "updates"
 
+// CapabilityP2P says terminals, commands and logs opened with p2p can move
+// their data onto a WebRTC data channel to the browser; CapabilityRecording,
+// that those opened with record are recorded by the bridge and uploaded.
+const (
+	CapabilityP2P       = "p2p"
+	CapabilityRecording = "recording"
+)
+
 // Capabilities is what this version tells ViaVeritas it can do: its features,
-// and updating itself.
+// updating itself, going direct and recording.
 func Capabilities() []string {
-	out := make([]string, 0, len(Built)+1)
+	out := make([]string, 0, len(Built)+3)
 	for _, f := range Built {
 		out = append(out, string(f))
 	}
-	return append(out, CapabilityUpdates)
+	return append(out, CapabilityUpdates, CapabilityP2P, CapabilityRecording)
 }
 
 // Protocol is the version of what the bridge and ViaVeritas say over the socket:
-// 2 added streams (stream_open, stream_data…) and the feature switches.
-const Protocol = 2
+// 2 added streams (stream_open, stream_data…) and the feature switches; 3 added
+// posture, file operations, transfers, diagnostics, WebRTC signalling and
+// recording by the bridge (internal/protocol). What a version handles of them is
+// still what its capabilities say.
+const Protocol = 3
 
 // Remote reports whether the feature has someone act on this computer from
-// ViaVeritas (a terminal or a command, a request into the network, its logs).
+// ViaVeritas (a terminal or a command, a request into the network, its logs,
+// its files, an AI's shell).
 // Those start off, and "Pause all remote access" stops them all at once.
 func (f Feature) Remote() bool {
 	switch f {
-	case FeatureLogs, FeatureTerminal, FeatureProxy:
+	case FeatureLogs, FeatureTerminal, FeatureProxy, FeatureFilesRemote, FeatureAISessions:
 		return true
 	}
 	return false

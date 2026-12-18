@@ -33,14 +33,26 @@ const (
 	MaxCommand = 4096
 )
 
-var configOf = config.LoadOrDefaults
+// configSource is where sessions read the config: set by Register while
+// sessions an earlier registry opened may still be reading it.
+var configSource atomic.Pointer[func() config.Config]
 
-// Register offers terminals ("terminal") and commands ("exec") on reg; cfg is
-// where it reads who they run as and whether the screen says so.
+func configOf() config.Config {
+	if fn := configSource.Load(); fn != nil {
+		return (*fn)()
+	}
+	return config.LoadOrDefaults()
+}
+
+// Register offers terminals ("terminal") and commands ("exec"), and an AI
+// session's shell and commands (streams.KindAIShell, KindAIExec), on reg; cfg
+// is where it reads who they run as and whether the screen says so.
 func Register(reg *streams.Registry, cfg func() config.Config) {
-	configOf = cfg
+	configSource.Store(&cfg)
 	reg.HandleChecked("terminal", config.FeatureTerminal, MaxTerminals, checkTerminal, Terminal)
 	reg.HandleChecked("exec", config.FeatureTerminal, MaxCommands, checkCommand, Exec)
+	reg.HandleChecked(streams.KindAIShell, config.FeatureAISessions, MaxAIShells, checkAIShell, AIShell)
+	reg.HandleChecked(streams.KindAIExec, config.FeatureAISessions, MaxAICommands, checkAICommand, AIExec)
 }
 
 type terminalParams struct {
@@ -88,6 +100,47 @@ func checkCommand(o streams.Open) error {
 func Terminal(s *streams.Stream) error {
 	var p terminalParams
 	_ = json.Unmarshal(s.Params, &p)
+	return runShell(s, shell{
+		cols: p.Cols, rows: p.Rows,
+		idle: Idle, idleMessage: "nothing happened in it for fifteen minutes", outputIsActivity: true,
+		longest: MaxTime, longestCode: streams.CodeTooLong, longestMessage: "it was open four hours, the longest a terminal stays",
+		opened: func(cfg config.Config, acct *Account) {
+			tell(cfg, fmt.Sprintf("%s opened a terminal on this computer, as %s.", who(s.User), acct.Label()),
+				fmt.Sprintf("%s opened a terminal on this computer, as %s (stream %s).", who(s.User), acct.Label(), s.ID))
+		},
+	})
+}
+
+// checkEvery is how often an open shell looks at its idle clock and at who
+// sessions run as.
+var checkEvery = 30 * time.Second
+
+// shell is how one shell session runs: a member's terminal, or an AI session's.
+type shell struct {
+	cols, rows int
+	// idle ends it after this long without input, or output too when outputIsActivity.
+	idle             time.Duration
+	idleMessage      string
+	outputIsActivity bool
+	// last is when it was last active, in Unix nanoseconds: shared with what
+	// else counts as activity (ai_touch). nil: its own.
+	last *atomic.Int64
+	// longest ends it with longestCode; extend moves that end to the duration it
+	// receives from now (an AI session extended). nil for a terminal.
+	longest                     time.Duration
+	extend                      <-chan time.Duration
+	longestCode, longestMessage string
+	// budget is the most it sends ViaVeritas before it ends with CodeBudget; 0 for no limit.
+	budget        int64
+	budgetMessage string
+	// opened says it opened, once the shell started.
+	opened func(cfg config.Config, acct *Account)
+}
+
+// runShell runs the account's login shell in a pseudo-terminal as sh says,
+// until the shell exits (CodeDone with its exit code), ViaVeritas closes it, or
+// one of sh's limits ends it.
+func runShell(s *streams.Stream, sh shell) error {
 	cfg := configOf()
 	acct, err := Resolve(cfg.SessionsRunAs())
 	if err != nil {
@@ -101,28 +154,46 @@ func Terminal(s *streams.Stream) error {
 		return fmt.Errorf("a terminal couldn't be made on this computer: %w", err)
 	}
 	defer pt.Close()
-	_ = pt.Resize(clamp(p.Cols, 20, 500, 80), clamp(p.Rows, 5, 200, 24))
+	_ = pt.Resize(clamp(sh.cols, 20, 500, 80), clamp(sh.rows, 5, 200, 24))
 	prepareTTY(pt, acct)
 	cmd := pt.Command(acct.Shell, acct.shellArgs()...)
 	cmd.Env, cmd.Dir, cmd.SysProcAttr = acct.env(), acct.Home, acct.sysProcAttr(false)
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("the shell didn't start: %w", err)
 	}
-	tell(cfg, fmt.Sprintf("%s opened a terminal on this computer, as %s.", who(s.User), acct.Label()),
-		fmt.Sprintf("%s opened a terminal on this computer, as %s (stream %s).", who(s.User), acct.Label(), s.ID))
+	if sh.opened != nil {
+		sh.opened(cfg, acct)
+	}
 
-	var last atomic.Int64
+	last := sh.last
+	if last == nil {
+		last = new(atomic.Int64)
+	}
 	touch := func() { last.Store(time.Now().UnixNano()) }
 	touch()
-	output := make(chan struct{})
+	output, spent := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(output)
 		buf := make([]byte, streams.ChunkSize)
+		var sent int64
 		for {
 			n, err := pt.Read(buf)
 			if n > 0 {
-				touch()
-				if _, werr := s.Write(buf[:n]); werr != nil {
+				chunk, over := buf[:n], false
+				if sh.budget > 0 && sent+int64(n) > sh.budget {
+					chunk, over = chunk[:sh.budget-sent], true
+				}
+				if sh.outputIsActivity {
+					touch()
+				}
+				if len(chunk) > 0 {
+					if _, werr := s.Write(chunk); werr != nil {
+						return
+					}
+					sent += int64(len(chunk))
+				}
+				if over {
+					close(spent)
 					return
 				}
 			}
@@ -169,9 +240,9 @@ func Terminal(s *streams.Stream) error {
 		close(exited)
 	}()
 
-	tick := time.NewTicker(30 * time.Second)
+	tick := time.NewTicker(checkEvery)
 	defer tick.Stop()
-	longest := time.NewTimer(MaxTime)
+	longest := time.NewTimer(sh.longest)
 	defer longest.Stop()
 	for {
 		select {
@@ -190,19 +261,25 @@ func Terminal(s *streams.Stream) error {
 		case <-s.Context().Done():
 			stopProcess(cmd.Process)
 			return nil
+		case <-spent:
+			stopProcess(cmd.Process)
+			s.Close(streams.CodeBudget, sh.budgetMessage)
+			return nil
 		case <-longest.C:
 			stopProcess(cmd.Process)
-			s.Close(streams.CodeTooLong, "it was open four hours, the longest a terminal stays")
+			s.Close(sh.longestCode, sh.longestMessage)
 			return nil
+		case d := <-sh.extend:
+			longest.Reset(d)
 		case <-tick.C:
 			if configOf().SessionsRunAs() != cfg.SessionsRunAs() {
 				stopProcess(cmd.Process)
 				s.Close(streams.CodeEnded, "this computer changed the account sessions run as")
 				return nil
 			}
-			if time.Since(time.Unix(0, last.Load())) >= Idle {
+			if time.Since(time.Unix(0, last.Load())) >= sh.idle {
 				stopProcess(cmd.Process)
-				s.Close(streams.CodeIdle, "nothing happened in it for fifteen minutes")
+				s.Close(streams.CodeIdle, sh.idleMessage)
 				return nil
 			}
 		}
@@ -219,6 +296,15 @@ func Exec(s *streams.Stream) error {
 	if p.TimeoutSeconds > 0 {
 		timeout = min(time.Duration(p.TimeoutSeconds)*time.Second, MaxTimeout)
 	}
+	return runCommand(s, p.Command, timeout, func(cfg config.Config, acct *Account) {
+		tell(cfg, fmt.Sprintf("%s ran a command on this computer, as %s: %s", who(s.User), acct.Label(), firstLine(p.Command)),
+			fmt.Sprintf("%s ran %q on this computer, as %s (stream %s).", who(s.User), program(p.Command), acct.Label(), s.ID))
+	})
+}
+
+// runCommand runs command in the account's shell until it exits (CodeDone
+// with its exit code), ViaVeritas closes it, or timeout (CodeTimeout).
+func runCommand(s *streams.Stream, command string, timeout time.Duration, started func(cfg config.Config, acct *Account)) error {
 	cfg := configOf()
 	acct, err := Resolve(cfg.SessionsRunAs())
 	if err != nil {
@@ -229,7 +315,7 @@ func Exec(s *streams.Stream) error {
 
 	ctx, cancel := context.WithTimeout(s.Context(), timeout)
 	defer cancel()
-	name, args := acct.commandArgs(p.Command)
+	name, args := acct.commandArgs(command)
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env, cmd.Dir, cmd.SysProcAttr = acct.env(), acct.Home, acct.sysProcAttr(true)
 	cmd.Stdout, cmd.Stderr = s, s
@@ -238,8 +324,7 @@ func Exec(s *streams.Stream) error {
 		return nil
 	}
 	cmd.WaitDelay = 5 * time.Second
-	tell(cfg, fmt.Sprintf("%s ran a command on this computer, as %s: %s", who(s.User), acct.Label(), firstLine(p.Command)),
-		fmt.Sprintf("%s ran %q on this computer, as %s (stream %s).", who(s.User), program(p.Command), acct.Label(), s.ID))
+	started(cfg, acct)
 
 	err = cmd.Run()
 	switch {
@@ -265,11 +350,20 @@ func tell(cfg config.Config, notice, record string) {
 	}
 }
 
-// EndSessions ends every terminal and command: each runs as the account it
-// started as, and the computer changed who sessions run as.
+// Tell logs record, and says notice on this computer's screen when it wants
+// it said: for what other packages open (a member's file browser).
+func Tell(cfg config.Config, notice, record string) { tell(cfg, notice, record) }
+
+// Who names whoever opened a stream, as the notices do.
+func Who(u streams.User) string { return who(u) }
+
+// EndSessions ends every terminal and command, an AI session's too, and every
+// file browser with its transfers: each runs as the account it started as,
+// and the computer changed who sessions run as.
 func EndSessions(reg *streams.Registry) {
 	for _, st := range reg.List() {
-		if st.Kind == "terminal" || st.Kind == "exec" {
+		switch st.Kind {
+		case "terminal", "exec", streams.KindAIShell, streams.KindAIExec, streams.KindFiles, streams.KindFileGet, streams.KindFilePut:
 			reg.End(st.ID, streams.CodeEnded, "this computer changed the account sessions run as")
 		}
 	}

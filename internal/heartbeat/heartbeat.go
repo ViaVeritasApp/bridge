@@ -16,6 +16,7 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -42,6 +43,50 @@ var (
 	nudges       = make(chan struct{}, 1)
 	updateStatus func() selfupdate.Status
 )
+
+var (
+	iceMu      sync.Mutex
+	iceServers []string
+)
+
+// ICEServers are the STUN servers ViaVeritas's last answer named (stun: URLs
+// alone: the bridge uses no TURN); none until one did.
+func ICEServers() []string {
+	iceMu.Lock()
+	defer iceMu.Unlock()
+	return slices.Clone(iceServers)
+}
+
+// parseICEServers reads ice_servers as a list of URLs or of {urls}; ok is
+// false when it is neither.
+func parseICEServers(raw json.RawMessage) (urls []string, ok bool) {
+	var plain []string
+	if json.Unmarshal(raw, &plain) != nil {
+		var objects []struct {
+			URLs json.RawMessage `json:"urls"`
+		}
+		if json.Unmarshal(raw, &objects) != nil {
+			return nil, false
+		}
+		for _, o := range objects {
+			var one string
+			var many []string
+			if json.Unmarshal(o.URLs, &many) == nil {
+				plain = append(plain, many...)
+			} else if json.Unmarshal(o.URLs, &one) == nil {
+				plain = append(plain, one)
+			}
+		}
+	}
+	urls = []string{}
+	for _, u := range plain {
+		u = strings.TrimSpace(u)
+		if strings.HasPrefix(strings.ToLower(u), "stun:") && len(u) <= 256 && !slices.Contains(urls, u) && len(urls) < 8 {
+			urls = append(urls, u)
+		}
+	}
+	return urls, true
+}
 
 // SetUpdateStatus says where heartbeats read how updating stands.
 func SetUpdateStatus(fn func() selfupdate.Status) {
@@ -174,6 +219,9 @@ type beatResp struct {
 	PortalFeatures map[config.Feature]bool `json:"portal_features,omitempty"`
 	// Update is the newer release that suits this computer, when there is one.
 	Update *selfupdate.Offer `json:"update,omitempty"`
+	// ICEServers are the STUN servers a WebRTC session tries: stun: URLs, or
+	// RTCIceServer objects; left out, the last ones stay.
+	ICEServers json.RawMessage `json:"ice_servers,omitempty"`
 }
 
 // Answer is what a heartbeat brought back: OK once ViaVeritas took it, with
@@ -284,6 +332,13 @@ func Send(ctx context.Context, cfg config.Config, client *http.Client, url strin
 			logx.Warn("heartbeat", "the answer is over %d bytes; it is ignored", maxAnswer)
 		} else {
 			_ = json.Unmarshal(raw, &r) // tolerant: a non-JSON body just means "no cert this tick"
+		}
+		if len(r.ICEServers) > 0 {
+			if urls, ok := parseICEServers(r.ICEServers); ok {
+				iceMu.Lock()
+				iceServers = urls
+				iceMu.Unlock()
+			}
 		}
 		// Touch only what the answer carries, under the config's lock, so a
 		// field changed on disk meanwhile is never reverted. An answer to a

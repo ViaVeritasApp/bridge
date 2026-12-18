@@ -26,11 +26,40 @@ import (
 )
 
 func runInstall(cmd *cobra.Command, _ []string) error {
+	code, apiURL, err := pairFlags(cmd)
+	if err != nil {
+		return err
+	}
 	if err := platform.Require("installing the bridge service"); err != nil {
 		return err
 	}
+	if code != "" {
+		// This copy may run from anywhere (the one-line install's temporary
+		// folder): the pairing belongs in the settings the service reads.
+		config.SetPath(filepath.Join(config.InstallDir(), "config.json"))
+		id, err := pairedIn(config.InstallDir())
+		if err != nil {
+			return fmt.Errorf("read the installed bridge's settings: %w", err)
+		}
+		if id != "" {
+			return &exitError{exitPairedAlready, fmt.Errorf("the bridge in %s is paired already (bridge %s); nothing was changed. "+
+				"To pair it with this code instead, run: %s", config.InstallDir(), id, installedCommand("pair "+code))}
+		}
+	}
 	force, _ := cmd.Flags().GetBool("force")
 	migrateFrom, _ := cmd.Flags().GetString("migrate-from")
+	if err := installService(force, migrateFrom); err != nil {
+		return err
+	}
+	if code == "" {
+		return nil
+	}
+	return pairInstalled(apiURL, code)
+}
+
+// installService copies the program into the install folder, and registers
+// and starts its service.
+func installService(force bool, migrateFrom string) error {
 	if err := installProgram(force, migrateFrom); err != nil {
 		return err
 	}
@@ -176,9 +205,6 @@ func runUninstall(_ *cobra.Command, _ []string) error {
 
 func runPair(cmd *cobra.Command, args []string) error {
 	apiURL, _ := cmd.Flags().GetString("api-url")
-	if strings.TrimSpace(apiURL) == "" {
-		apiURL = config.Defaults().APIBaseURL
-	}
 	if err := platform.Require("saving the bridge configuration"); err != nil {
 		return err
 	}
@@ -186,18 +212,50 @@ func runPair(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	claimed, err := claimAndSave(apiURL, code)
+	if err != nil {
+		return err
+	}
+	urls := claimed.urls
+	fmt.Printf("Paired. Bridge ID: %s\n", claimed.cfg.BridgeID)
+	if urls.BridgeBaseURL != "" {
+		fmt.Printf("Bridge API at %s\n", urls.BridgeBaseURL)
+	}
+	if urls.BridgeMdnsBaseURL != "" {
+		fmt.Printf("Also reachable via %s (mDNS)\n", urls.BridgeMdnsBaseURL)
+	}
+	if urls.BridgeTLSBaseURL != "" {
+		fmt.Printf("HTTPS URL: %s\n", urls.BridgeTLSBaseURL)
+	}
+	return nil
+}
 
+// paired is what a claim leaves: the saved config, the addresses the bridge
+// gave, and the name ViaVeritas gave it.
+type paired struct {
+	cfg  config.Config
+	urls pair.LANURLs
+	name string
+}
+
+// claimAndSave claims code with the API at apiURL (the default one when
+// empty), saves the pairing in the config, and restarts the service so it
+// starts on it.
+func claimAndSave(apiURL, code string) (paired, error) {
+	if strings.TrimSpace(apiURL) == "" {
+		apiURL = config.Defaults().APIBaseURL
+	}
 	cfg := config.LoadOrDefaults()
 	// Its address on the network goes with the claim, so it needs a port first.
 	if err := ensurePort(&cfg); err != nil {
-		return err
+		return paired{cfg: cfg}, err
 	}
 
 	urls := pair.GuessLANURLs(cfg)
 
-	claimCfg, err := pair.Claim(apiURL, code, urls.BridgeBaseURL)
+	claimCfg, name, err := pair.Claim(apiURL, code, urls.BridgeBaseURL)
 	if err != nil {
-		return err
+		return paired{cfg: cfg, urls: urls}, err
 	}
 
 	// Paired with another organization: what it kept of the one before
@@ -205,7 +263,7 @@ func runPair(cmd *cobra.Command, args []string) error {
 	// one's to see. The service holds them, so it stops first.
 	if before := config.LoadOrDefaults(); before.BridgeID != "" && before.OrganizationID != claimCfg.OrganizationID {
 		if err := stopService(); err != nil {
-			return fmt.Errorf("the service must stop before the bridge joins another organization: %w", err)
+			return paired{cfg: cfg, urls: urls}, fmt.Errorf("the service must stop before the bridge joins another organization: %w", err)
 		}
 		forgetOrganization(before)
 	}
@@ -228,7 +286,7 @@ func runPair(cmd *cobra.Command, args []string) error {
 		return nil
 	})
 	if err != nil {
-		return err
+		return paired{cfg: cfg, urls: urls}, err
 	}
 
 	// Heartbeat immediately so the API records this bridge and provisions/pushes
@@ -236,18 +294,7 @@ func runPair(cmd *cobra.Command, args []string) error {
 	heartbeat.SendNow(cfg)
 
 	restartOrStartService("service restarted to apply new config")
-
-	fmt.Printf("Paired. Bridge ID: %s\n", cfg.BridgeID)
-	if urls.BridgeBaseURL != "" {
-		fmt.Printf("Bridge API at %s\n", urls.BridgeBaseURL)
-	}
-	if urls.BridgeMdnsBaseURL != "" {
-		fmt.Printf("Also reachable via %s (mDNS)\n", urls.BridgeMdnsBaseURL)
-	}
-	if urls.BridgeTLSBaseURL != "" {
-		fmt.Printf("HTTPS URL: %s\n", urls.BridgeTLSBaseURL)
-	}
-	return nil
+	return paired{cfg: cfg, urls: urls, name: name}, nil
 }
 
 // pairingCode is the code given, or with none or "-", the first line of

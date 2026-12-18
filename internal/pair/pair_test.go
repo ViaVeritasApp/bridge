@@ -29,7 +29,7 @@ func TestClaimRefusals(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			if _, err := Claim(srv.URL, "ABCD1234", ""); !errors.Is(err, tc.want) {
+			if _, _, err := Claim(srv.URL, "ABCD1234", ""); !errors.Is(err, tc.want) {
 				t.Errorf("Claim = %v, want %v", err, tc.want)
 			}
 		})
@@ -43,11 +43,15 @@ func TestClaimOtherFailureKeepsTheAnswer(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, err := Claim(srv.URL, "ABCD1234", "")
+	_, _, err := Claim(srv.URL, "ABCD1234", "")
 	if err == nil || errors.Is(err, ErrCodeInvalid) || errors.Is(err, ErrTooManyAttempts) {
 		t.Fatalf("Claim = %v, want the API's own refusal", err)
 	}
 	if !strings.Contains(err.Error(), "HTTP 409") || !strings.Contains(err.Error(), "bridges quota exceeded") {
 		t.Errorf("Claim = %v, want the status and the API's message", err)
+	}
+	var refused *RefusedError
+	if !errors.As(err, &refused) || refused.MessageCode != MessageQuotaFull {
+		t.Errorf("Claim = %#v, want a RefusedError with %s", err, MessageQuotaFull)
 	}
 }

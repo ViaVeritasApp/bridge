@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"sync"
@@ -18,12 +19,16 @@ import (
 	"bridge/internal/bridgesrv"
 	"bridge/internal/config"
 	"bridge/internal/control"
+	"bridge/internal/fileops"
 	"bridge/internal/heartbeat"
 	"bridge/internal/httpx"
 	"bridge/internal/logs"
 	"bridge/internal/logx"
 	"bridge/internal/platform"
+	"bridge/internal/protocol"
 	"bridge/internal/proxy"
+	"bridge/internal/recording"
+	"bridge/internal/rtc"
 	"bridge/internal/safefs"
 	"bridge/internal/selfupdate"
 	"bridge/internal/streams"
@@ -210,12 +215,35 @@ func (p *program) runForever(ctx context.Context) {
 		telemetry.Default.Flush()
 	})
 	apisocket.Handle("update", p.handleUpdate(live))
-	// Terminals and commands from ViaVeritas, as this computer allows them.
+	// Terminals and commands from ViaVeritas, and AI sessions' shells, as this computer allows them.
 	terminal.Register(streams.Default, live.Get)
+	apisocket.Handle(protocol.EventAITouch, terminal.HandleTouch)
+	apisocket.Handle(protocol.EventAIExtend, terminal.HandleExtend)
 	// What ViaVeritas reaches through this computer, while connections are on.
 	proxy.Register(streams.Default)
 	// The logs this computer lets ViaVeritas read, live.
 	logs.Register(streams.Default, live.Get)
+	// File operations and transfers from ViaVeritas, and members' file
+	// browsers, as the account sessions run as.
+	fileops.Register(live, streams.Default)
+	// Terminals, commands, logs and the file browser's files that go direct to
+	// the browser, and the sessions the bridge records itself, uploaded
+	// whenever the socket is up.
+	direct := rtc.New(streams.Default, heartbeat.ICEServers, apisocket.Emit)
+	apisocket.HandleThen(protocol.EventRTCOffer, direct.Offer)
+	apisocket.Handle(protocol.EventRTCCandidate, direct.Candidate)
+	apisocket.Handle(protocol.EventStreamTail, direct.Tail)
+	if spool, err := recording.Open(filepath.Join(config.Dir(), "recordings")); err != nil {
+		logx.Warn("recording", "sessions recorded here can't be kept, so none opens: %v", err)
+	} else {
+		streams.Default.SetRecorder(func(id string) streams.Tap {
+			if r := spool.Start(id); r != nil {
+				return r
+			}
+			return nil
+		})
+		apisocket.OnConnect(func(ctx context.Context) { spool.Run(ctx, apisocket.EmitAck) })
+	}
 	p.run(func() { telemetry.Default.Run(ctx, sendEvents) })
 
 	// The dashboard and the CLI ask the running service how it stands.
@@ -226,7 +254,9 @@ func (p *program) runForever(ctx context.Context) {
 	})
 
 	// What it says of its computer: the inventory, metrics, live samples and speedtests.
-	newMonitoring(live).run(ctx, p)
+	mon := newMonitoring(live)
+	mon.run(ctx, p)
+	registerDiagnostics(live, mon, p.updater)
 
 	logx.Info("bridge", "starting the sync loop (interval=%s) and the heartbeat (every %s)", cfg.ScanInterval(), heartbeat.Interval)
 	p.run(func() { p.syncLoop(ctx, live) })

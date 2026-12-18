@@ -504,6 +504,12 @@
           <label class="switch"><input type="checkbox" id="fePause"><span data-i18n="fe_pause">Pause all remote access</span></label></div>
       </div>
 
+      <div class="card card-pad" id="aiCard">
+        <div class="row"><div class="grow"><h2 data-i18n="ai_h">AI sessions</h2><p class="sub" style="margin:0" data-i18n="ai_p">The AI assistants that have a shell on this computer now, who armed each and why. Ending one closes its shell at once, and it can't open again here.</p></div></div>
+        <div class="folders" id="aiList"></div>
+        <p class="muted" id="aiEmpty" style="margin-top:14px" data-i18n="ai_none">No AI session is open on this computer.</p>
+      </div>
+
       <div class="card card-pad">
         <div class="row"><div class="grow"><h2 data-i18n="fe_open_h">Open from ViaVeritas now</h2><p class="sub" style="margin:0" data-i18n="fe_open_p">What ViaVeritas has open on this computer, and who opened it. Ending one closes it at once.</p></div></div>
         <div class="folders" id="feStreams"></div>
@@ -610,6 +616,7 @@ const ICONS={
   gauge:'<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>',
   download:'<path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/>',
   play:'<polygon points="6 3 20 12 6 21 6 3"/>',
+  bot:'<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>',
   send:'<path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z"/><path d="m21.854 2.147-10.94 10.939"/>',
 };
 const icon=(n,cls='ic')=>'<svg class="'+cls+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+(ICONS[n]||'')+'</svg>';
@@ -663,6 +670,14 @@ const T={
     ss_system_confirm:"Run what ViaVeritas opens as this computer's administrator? It can then change anything on it.",
     feat_proxy:"Connections", feat_proxy_d:"Lets ViaVeritas reach anything this computer can: a web address, or a connection to a port, on its network or beyond. Switch it off to stop it.",
     kind_http:"Web request", kind_tcp:"Connection",
+    feat_files_remote:"Files on this computer", feat_files_remote_d:"Lets ViaVeritas read, find, search and change files on this computer, and copy files to and from it, as the account terminals run as (chosen below): whatever that account can reach. Members browse its folders in a file browser, which can also make, rename, move and delete files and folders; it ends after 15 minutes idle, and this computer's screen says when one opens.",
+    feat_ai_sessions:"AI sessions", feat_ai_sessions_d:"Lets an AI assistant that a member of your organization connected hold a shell on this computer and run commands on it, for the window that member armed (four hours at most), as the account terminals run as (chosen below). It ends when the window does, when it sits idle too long, or once it has written as much output as it may. This computer's screen says when one opens.",
+    kind_ai_shell:"AI session", kind_ai_exec:"AI command",
+    kind_files:"File browser", kind_file_get:"File download", kind_file_put:"File upload",
+    ai_h:"AI sessions", ai_p:"The AI assistants that have a shell on this computer now, who armed each and why. Ending one closes its shell at once, and it can't open again here.",
+    ai_none:"No AI session is open on this computer.", ai_no_reason:"No reason given",
+    ai_armed_by:"armed by {who}", ai_opened:"opened {ago}", ai_until:"until {time}", ai_session:"session {id}",
+    ai_end_confirm:"End this AI session now? The assistant loses its shell on this computer, and the session can't open it again.",
     feat_logs:"Logs", feat_logs_d:"Lets ViaVeritas read, live, the logs listed below: the bridge's own, and what you add. Nothing it reads is kept.",
     kind_logs:"Log view", src_proxy:"Connections", src_logs:"Logs",
     lg_h:"Logs ViaVeritas may read", lg_p:"What ViaVeritas may read live, once Logs is on above: the bridge's own log, and what you add here. Nothing it reads is kept.",
@@ -843,6 +858,14 @@ const T={
     ss_system_confirm:"Να τρέχει ό,τι ανοίγει η ViaVeritas ως διαχειριστής αυτού του υπολογιστή; Θα μπορεί τότε να αλλάξει τα πάντα σε αυτόν.",
     feat_proxy:"Συνδέσεις", feat_proxy_d:"Επιτρέπει στη ViaVeritas να φτάνει σε οτιδήποτε φτάνει αυτός ο υπολογιστής: μια διεύθυνση web ή μια σύνδεση σε θύρα, στο δίκτυό του ή πέρα από αυτό. Απενεργοποιήστε το για να σταματήσει.",
     kind_http:"Αίτημα web", kind_tcp:"Σύνδεση",
+    feat_files_remote:"Αρχεία του υπολογιστή", feat_files_remote_d:"Επιτρέπει στη ViaVeritas να διαβάζει, να βρίσκει, να αναζητά και να αλλάζει αρχεία σε αυτόν τον υπολογιστή, και να αντιγράφει αρχεία προς και από αυτόν, ως ο λογαριασμός με τον οποίο τρέχουν τα τερματικά (επιλέγεται παρακάτω): ό,τι φτάνει αυτός ο λογαριασμός. Τα μέλη περιηγούνται στους φακέλους του με την περιήγηση αρχείων, η οποία μπορεί επίσης να δημιουργεί, να μετονομάζει, να μετακινεί και να διαγράφει αρχεία και φακέλους· κλείνει μετά από 15 λεπτά αδράνειας, και η οθόνη αυτού του υπολογιστή το λέει όταν ανοίγει μία.",
+    feat_ai_sessions:"Συνεδρίες AI", feat_ai_sessions_d:"Επιτρέπει σε έναν βοηθό AI που συνέδεσε μέλος του οργανισμού σας να έχει κέλυφος (shell) σε αυτόν τον υπολογιστή και να εκτελεί εντολές σε αυτόν, για το χρονικό παράθυρο που όρισε αυτό το μέλος (έως τέσσερις ώρες), ως ο λογαριασμός με τον οποίο τρέχουν τα τερματικά (επιλέγεται παρακάτω). Κλείνει όταν λήξει το παράθυρο, όταν μείνει αδρανής πολλή ώρα ή όταν γράψει όση έξοδο επιτρέπεται. Η οθόνη αυτού του υπολογιστή το λέει όταν ανοίγει μία.",
+    kind_ai_shell:"Συνεδρία AI", kind_ai_exec:"Εντολή AI",
+    kind_files:"Περιήγηση αρχείων", kind_file_get:"Λήψη αρχείου", kind_file_put:"Αποστολή αρχείου",
+    ai_h:"Συνεδρίες AI", ai_p:"Οι βοηθοί AI που έχουν κέλυφος σε αυτόν τον υπολογιστή τώρα, ποιος ενεργοποίησε τον καθένα και γιατί. Ο τερματισμός κλείνει αμέσως το κέλυφός του, και δεν μπορεί να ξανανοίξει εδώ.",
+    ai_none:"Καμία συνεδρία AI δεν είναι ανοιχτή σε αυτόν τον υπολογιστή.", ai_no_reason:"Χωρίς αιτιολογία",
+    ai_armed_by:"ενεργοποιήθηκε από {who}", ai_opened:"άνοιξε {ago}", ai_until:"έως {time}", ai_session:"συνεδρία {id}",
+    ai_end_confirm:"Τερματισμός αυτής της συνεδρίας AI τώρα; Ο βοηθός χάνει το κέλυφός του σε αυτόν τον υπολογιστή, και η συνεδρία δεν μπορεί να το ξανανοίξει.",
     feat_logs:"Καταγραφές", feat_logs_d:"Επιτρέπει στη ViaVeritas να διαβάζει ζωντανά τις καταγραφές της λίστας παρακάτω: του ίδιου του bridge, και όσες προσθέσετε. Τίποτα από όσα διαβάζει δεν κρατιέται.",
     kind_logs:"Προβολή καταγραφής", src_proxy:"Συνδέσεις", src_logs:"Καταγραφές",
     lg_h:"Καταγραφές που μπορεί να διαβάσει η ViaVeritas", lg_p:"Τι μπορεί να διαβάσει ζωντανά η ViaVeritas, όταν οι Καταγραφές είναι ενεργές παραπάνω: την καταγραφή του ίδιου του bridge, και όσες προσθέσετε εδώ. Τίποτα από όσα διαβάζει δεν κρατιέται.",
@@ -1288,8 +1311,8 @@ $('#pairBtn').onclick=async()=>{
 // What this version can do with each switch, and the running service's streams (read every few seconds
 // while the view shows). A feature runs while it is on here, on in ViaVeritas, and not paused.
 let R=null;
-const FEATURE_ICONS={logs:'scroll',proxy:'network',files:'folder',inventory:'cpu',inventory_personal:'user',metrics:'activity',speedtest:'gauge',terminal:'terminal'};
-const KINDS={echo:'kind_echo',terminal:'kind_terminal',exec:'kind_exec',http:'kind_http',tcp:'kind_tcp',logs:'kind_logs'};
+const FEATURE_ICONS={logs:'scroll',proxy:'network',files:'folder',inventory:'cpu',inventory_personal:'user',metrics:'activity',speedtest:'gauge',terminal:'terminal',files_remote:'folder',ai_sessions:'bot'};
+const KINDS={echo:'kind_echo',terminal:'kind_terminal',exec:'kind_exec',http:'kind_http',tcp:'kind_tcp',logs:'kind_logs',ai_shell:'kind_ai_shell',ai_exec:'kind_ai_exec',files:'kind_files',file_get:'kind_file_get',file_put:'kind_file_put'};
 const featureName=k=>t('feat_'+k);
 async function loadRemote(){
   try{ R=await api('/api/remote'); }catch(e){ return; }
@@ -1329,13 +1352,14 @@ function renderFeatures(){
   $('#fePauseCard').hidden=!R.anyRemote;
   $('#fePause').checked=!!R.paused;
 
-  const box=$('#feStreams'), open=R.streams||[];
+  renderAISessions();
+  const box=$('#feStreams'), open=(R.streams||[]).filter(s=>s.kind!=='ai_shell');
   box.innerHTML='';
   $('#feNotRunning').hidden=!!R.running;
-  $('#feStreamsEmpty').hidden=!R.running||open.length>0;
+  $('#feStreamsEmpty').hidden=!R.running||(R.streams||[]).length>0;
   open.forEach(s=>{
     const row=document.createElement('div'); row.className='fitem';
-    row.innerHTML=icon({terminal:'terminal',exec:'play',http:'network',tcp:'network',logs:'scroll'}[s.kind]||'activity')+'<div class="main-col"><b></b><div class="meta"></div></div>';
+    row.innerHTML=icon({terminal:'terminal',exec:'play',http:'network',tcp:'network',logs:'scroll',ai_exec:'bot',files:'folder',file_get:'download',file_put:'upload'}[s.kind]||'activity')+'<div class="main-col"><b></b><div class="meta"></div></div>';
     const kind=KINDS[s.kind]?t(KINDS[s.kind]):s.kind;
     row.querySelector('b').textContent=kind;
     const meta=row.querySelector('.meta'), put=x=>{ const e=document.createElement('span'); e.textContent=x; meta.appendChild(e); };
@@ -1347,6 +1371,35 @@ function renderFeatures(){
     row.appendChild(end); box.appendChild(row);
   });
 }
+// AI sessions' shells, with who armed each, why and until when (the stream's detail), apart from the rest.
+function untilTime(iso){
+  const d=new Date(iso); if(isNaN(d))return '';
+  const today=d.toDateString()===new Date().toDateString();
+  return d.toLocaleString(LANG,today?{hour:'numeric',minute:'2-digit'}:{weekday:'short',day:'numeric',month:'short',hour:'numeric',minute:'2-digit'});
+}
+function renderAISessions(){
+  const box=$('#aiList'), open=(R.streams||[]).filter(s=>s.kind==='ai_shell');
+  box.innerHTML='';
+  $('#aiEmpty').hidden=!R.running||open.length>0;
+  open.forEach(s=>{
+    const d=s.detail||{}, u=s.user||{};
+    const row=document.createElement('div'); row.className='fitem';
+    row.innerHTML=icon('bot')+'<div class="main-col"><b></b><p></p><div class="meta"></div></div>';
+    row.querySelector('b').textContent=t('kind_ai_shell');
+    row.querySelector('p').textContent=d.reason||t('ai_no_reason');
+    const meta=row.querySelector('.meta'), put=x=>{ const e=document.createElement('span'); e.textContent=x; meta.appendChild(e); };
+    put(t('ai_armed_by',{who:d.armed_by||u.name||u.email||t('st_someone')}));
+    put(t('ai_opened',{ago:ago(d.opened_at||s.opened_at)}));
+    if(d.ends_at)put(t('ai_until',{time:untilTime(d.ends_at)}));
+    if(d.session_id)put(t('ai_session',{id:d.session_id}));
+    put(t('st_bytes',{in:bytes(s.bytes_in),out:bytes(s.bytes_out)}));
+    const end=document.createElement('button'); end.type='button'; end.className='btn btn-danger-outline btn-sm';
+    end.innerHTML='<span class="sp"></span><span></span>'; end.lastChild.textContent=t('fe_end');
+    end.onclick=async()=>{ if(!confirm(t('ai_end_confirm')))return; if(await run(end,'/api/sessions/end',{id:s.id},'toast_ended'))loadRemote(); };
+    row.appendChild(end); box.appendChild(row);
+  });
+}
+
 // Updates: only when someone asks. How the update in progress or the last one that failed stands, and
 // Update now while ViaVeritas offers a newer version.
 function renderUpdates(){

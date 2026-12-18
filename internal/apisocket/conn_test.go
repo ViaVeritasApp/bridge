@@ -2,6 +2,7 @@ package apisocket
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -198,5 +199,47 @@ func TestTheAPIAcknowledges(t *testing.T) {
 	}
 	if got != `["events",{"n":2}]` {
 		t.Errorf("sent %s", got)
+	}
+}
+
+// What a ThenHandler sends in then reaches the API after the answer.
+func TestThenGoesAfterTheAnswer(t *testing.T) {
+	HandleThen("offer_test", func(ctx context.Context, _ json.RawMessage) (any, func()) {
+		return map[string]bool{"ok": true}, func() { _ = Emit("after_test", 1) }
+	})
+	done := make(chan []string, 1)
+	url := stub(t, false, func(ctx context.Context, ws *websocket.Conn) {
+		await(t, ctx, ws, `42/bridges,["health"`)
+		_ = ws.Write(ctx, websocket.MessageText, []byte(`42/bridges,3["offer_test",{}]`))
+		var order []string
+		rctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		for len(order) < 2 {
+			_, msg, err := ws.Read(rctx)
+			if err != nil {
+				break
+			}
+			switch s := string(msg); {
+			case strings.HasPrefix(s, "43/bridges,3"):
+				order = append(order, "answer")
+			case strings.HasPrefix(s, `42/bridges,["after_test"`):
+				order = append(order, "then")
+			}
+		}
+		done <- order
+		<-ctx.Done()
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	errc := make(chan error, 1)
+	go func() { errc <- serveConn(ctx, paired(url)) }()
+	// The connection is gone before the next test, which reads the current one.
+	defer func() { cancel(); <-errc }()
+	select {
+	case order := <-done:
+		if strings.Join(order, ",") != "answer,then" {
+			t.Fatalf("order %v", order)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no answer")
 	}
 }
