@@ -14,8 +14,9 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"io"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -107,6 +108,13 @@ type peer struct {
 	done    chan struct{}
 }
 
+// What an offer that fails answers. pion's own errors quote the SDP, so
+// neither they nor an address from one leave the bridge (no log, no answer).
+var (
+	errOfferNotTaken = errors.New("the offer couldn't be taken")
+	errNoAnswer      = errors.New("the bridge couldn't answer the offer")
+)
+
 func refuse(code, message string) protocol.RTCOfferAnswer {
 	return protocol.RTCOfferAnswer{Code: code, Message: message}
 }
@@ -173,14 +181,14 @@ func (m *Manager) Offer(_ context.Context, raw json.RawMessage) (any, func()) {
 
 func (p *peer) answer(sdp string) (string, error) {
 	if err := p.pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: sdp}); err != nil {
-		return "", fmt.Errorf("the offer couldn't be taken: %w", err)
+		return "", errOfferNotTaken
 	}
 	ans, err := p.pc.CreateAnswer(nil)
 	if err != nil {
-		return "", fmt.Errorf("the bridge couldn't answer the offer: %w", err)
+		return "", errNoAnswer
 	}
 	if err := p.pc.SetLocalDescription(ans); err != nil {
-		return "", fmt.Errorf("the bridge couldn't answer the offer: %w", err)
+		return "", errNoAnswer
 	}
 	p.m.mu.Lock()
 	var got []webrtc.ICECandidateInit
@@ -319,10 +327,11 @@ func (p *peer) state(st protocol.RTCStateName) {
 	_ = p.m.emit(protocol.EventRTCState, protocol.RTCState{SessionID: p.id, State: st})
 }
 
-// add gives the peer connection one of the browser's candidates.
+// add gives the peer connection one of the browser's candidates. pion's
+// error quotes the candidate, so only the session is named.
 func (p *peer) add(c webrtc.ICECandidateInit) {
 	if err := p.pc.AddICECandidate(c); err != nil {
-		logx.Debug("rtc", "a candidate for %s was left aside: %v", short(p.id), err)
+		logx.Debug("rtc", "a candidate for %s was left aside", short(p.id))
 	}
 }
 
@@ -423,6 +432,8 @@ func (c *channel) Send(binary bool, b []byte) error {
 
 // quiet keeps pion's own logging to its warnings and errors, in the bridge's
 // log, each said once a minute at most: a peer connection closing repeats them.
+// pion fills its messages with candidates and addresses, so a formatted one is
+// said as its format alone, and any address left in a plain one is masked.
 type quiet struct{}
 
 func (quiet) NewLogger(scope string) logging.LeveledLogger { return quietLogger{scope} }
@@ -458,16 +469,28 @@ func (l quietLogger) say(key, msg string) {
 	logx.Warn("rtc", "%s: %s", l.scope, msg)
 }
 
-func (quietLogger) Trace(string)                        {}
-func (quietLogger) Tracef(string, ...any)               {}
-func (quietLogger) Debug(string)                        {}
-func (quietLogger) Debugf(string, ...any)               {}
-func (quietLogger) Info(string)                         {}
-func (quietLogger) Infof(string, ...any)                {}
-func (l quietLogger) Warn(msg string)                   { l.say(msg, msg) }
-func (l quietLogger) Warnf(format string, args ...any)  { l.say(format, fmt.Sprintf(format, args...)) }
-func (l quietLogger) Error(msg string)                  { l.say(msg, msg) }
-func (l quietLogger) Errorf(format string, args ...any) { l.say(format, fmt.Sprintf(format, args...)) }
+func (quietLogger) Trace(string)                     {}
+func (quietLogger) Tracef(string, ...any)            {}
+func (quietLogger) Debug(string)                     {}
+func (quietLogger) Debugf(string, ...any)            {}
+func (quietLogger) Info(string)                      {}
+func (quietLogger) Infof(string, ...any)             {}
+func (l quietLogger) Warn(msg string)                { l.say(msg, maskAddresses(msg)) }
+func (l quietLogger) Warnf(format string, _ ...any)  { l.say(format, withoutArgs(format)) }
+func (l quietLogger) Error(msg string)               { l.say(msg, maskAddresses(msg)) }
+func (l quietLogger) Errorf(format string, _ ...any) { l.say(format, withoutArgs(format)) }
+
+var (
+	verb    = regexp.MustCompile(`%[-+# 0-9.*]*[a-zA-Z%]`)
+	address = regexp.MustCompile(`(?i)` +
+		`\b[0-9a-f-]{8,}\.local\b` + // an mDNS name
+		`|\[?\b(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}\b\]?(?::\d+)?` + // IPv6
+		`|\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b`) // IPv4
+)
+
+func withoutArgs(format string) string { return verb.ReplaceAllString(format, "…") }
+
+func maskAddresses(msg string) string { return address.ReplaceAllString(msg, "[address]") }
 
 func short(id string) string {
 	if len(id) > 8 {

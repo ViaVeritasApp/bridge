@@ -96,6 +96,12 @@ func TestOffersAreRefusedUnlessTheStreamGoesDirect(t *testing.T) {
 	if a := offer(t, m, "direct", "not an sdp"); a.OK || a.Code != protocol.CodeRTCInvalid {
 		t.Fatalf("garbage sdp: %+v", a)
 	}
+	// An offer pion can't read is refused with the step alone, never pion's
+	// error, which would quote the SDP and its addresses.
+	leaky := "v=0\r\no=- 1 1 IN IP4 192.168.1.20\r\ns=-\r\nc=IN IP4 203.0.113.7\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=candidate:1 1 udp 2122260223 192.168.1.20 54321 typ host\r\n"
+	if a := offer(t, m, "direct", leaky); a.OK || a.Message != errOfferNotTaken.Error() {
+		t.Fatalf("leaky sdp: %+v", a)
+	}
 	if m.Peers() != 0 {
 		t.Fatalf("%d peers left", m.Peers())
 	}
@@ -330,5 +336,22 @@ func TestAFileTransferGetsItsPeer(t *testing.T) {
 	}
 	if m.Peers() != 0 {
 		t.Fatalf("%d peers", m.Peers())
+	}
+}
+
+func TestPionLogsKeepNoAddresses(t *testing.T) {
+	for in, want := range map[string]string{
+		"Failed to read from candidate udp4 host 192.168.1.20:54321":         "Failed to read from candidate udp4 host [address]",
+		"Discarding message from 203.0.113.7, unknown remote":                "Discarding message from [address], unknown remote",
+		"srflx [2001:db8::1]:3478 and fe80::1ff:fe23:4567:890a were dropped": "srflx [address] and [address] were dropped",
+		"resolving 1f0b2c3d-4e5f-6789-abcd-ef0123456789.local failed":        "resolving [address] failed",
+		"pingAllCandidates called with no candidate pairs":                   "pingAllCandidates called with no candidate pairs",
+	} {
+		if got := maskAddresses(in); got != want {
+			t.Errorf("maskAddresses(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := withoutArgs("Failed to read from candidate %s: %v (%d%%)"); got != "Failed to read from candidate …: … (……)" {
+		t.Errorf("withoutArgs = %q", got)
 	}
 }
