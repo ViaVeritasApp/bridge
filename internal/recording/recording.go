@@ -4,9 +4,9 @@
 // protocol.RecordingChunkBytes of it or protocol.RecordingChunkAge, numbered
 // from 0, and kept in a spool on disk until it is uploaded: the bridge asks
 // ViaVeritas for presigned URLs (recording_urls), PUTs each chunk there, then
-// says it did (recording_chunk). The spool holds at most SpoolBytes for at
-// most SpoolAge, the oldest dropped first; it outlives the session, the
-// socket and the bridge's restarts.
+// says it did (recording_chunk), both asks through the gateway. The spool
+// holds at most SpoolBytes for at most SpoolAge, the oldest dropped first; it
+// outlives the session, the connection and the bridge's restarts.
 package recording
 
 import (
@@ -47,7 +47,8 @@ const (
 	idleCheck  = 10 * time.Minute
 )
 
-// Ask sends an event to ViaVeritas and waits for its ack (apisocket.EmitAck).
+// Ask asks ViaVeritas and waits for its answer (gateway.Ask); an answer with
+// an error is a *protocol.AnswerError.
 type Ask func(ctx context.Context, event string, data any, timeout time.Duration) (json.RawMessage, error)
 
 var (
@@ -344,8 +345,8 @@ func (sp *Spool) ended(r *Recorder) {
 	sp.mu.Unlock()
 }
 
-// Run uploads what the spool holds while ctx lasts (one connection of the
-// socket), and what comes into it meanwhile. One runs at a time.
+// Run uploads what the spool holds while ctx lasts (one connection to the
+// gateway), and what comes into it meanwhile. One runs at a time.
 func (sp *Spool) Run(ctx context.Context, ask Ask) {
 	sp.running.Lock()
 	defer sp.running.Unlock()
@@ -415,7 +416,7 @@ func (sp *Spool) later(id string, d time.Duration) {
 	sp.retryAt[id] = sp.now().Add(d)
 }
 
-// upload sends one run of session id's chunks. When the socket goes
+// upload sends one run of session id's chunks. When the connection goes
 // meanwhile, the next connection tries again at once.
 func (sp *Spool) upload(ctx context.Context, ask Ask, id string, batch []*chunk) {
 	later := func(d time.Duration) {
@@ -432,10 +433,24 @@ func (sp *Spool) done(c *chunk) {
 	sp.mu.Unlock()
 }
 
+// failed waits as an ask's failure says: the wait a retry gave, refusedFor
+// after a refusal, retryIn when no answer came.
+func failed(later func(time.Duration), err error) {
+	var answer *protocol.AnswerError
+	switch {
+	case errors.As(err, &answer) && answer.Retry():
+		later(max(answer.After, time.Second))
+	case errors.As(err, &answer):
+		later(refusedFor)
+	default:
+		later(retryIn)
+	}
+}
+
 func (sp *Spool) send(ctx context.Context, ask Ask, id string, batch []*chunk, later func(time.Duration)) {
 	raw, err := ask(ctx, protocol.EventRecordingURLs, protocol.RecordingURLs{SessionID: id, FromSeq: batch[0].seq, Count: len(batch)}, askTimeout)
 	if err != nil {
-		later(retryIn)
+		failed(later, err)
 		return
 	}
 	var a protocol.RecordingURLsAnswer
@@ -477,7 +492,7 @@ func (sp *Spool) send(ctx context.Context, ask Ask, id string, batch []*chunk, l
 		}
 		raw, err := ask(ctx, protocol.EventRecordingChunk, protocol.RecordingChunk{SessionID: id, Seq: c.seq, Bytes: uint32(c.raw), SHA256: hex.EncodeToString(sum[:])}, askTimeout)
 		if err != nil {
-			later(retryIn)
+			failed(later, err)
 			return
 		}
 		var ca protocol.RecordingChunkAnswer

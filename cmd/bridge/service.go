@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -15,15 +14,16 @@ import (
 
 	"github.com/kardianos/service"
 
-	"bridge/internal/apisocket"
 	"bridge/internal/bridgesrv"
 	"bridge/internal/config"
 	"bridge/internal/control"
 	"bridge/internal/fileops"
+	"bridge/internal/gateway"
 	"bridge/internal/heartbeat"
 	"bridge/internal/httpx"
 	"bridge/internal/logs"
 	"bridge/internal/logx"
+	"bridge/internal/outbox"
 	"bridge/internal/platform"
 	"bridge/internal/protocol"
 	"bridge/internal/proxy"
@@ -147,7 +147,7 @@ func (p *program) run(fn func()) {
 func (p *program) runForever(ctx context.Context) {
 	logx.Info("bridge", "Bridge starting (pid=%d, goos=%s, goarch=%s)", os.Getpid(), runtime.GOOS, runtime.GOARCH)
 
-	// 022 umask so uploads under the data root land 0644 / dirs 0755 —
+	// 022 umask so uploads under the data root land 0644 / dirs 0755:
 	// root-owned but clinic-readable, not locked down by an inherited umask.
 	platform.Current().SetServiceUmask()
 
@@ -175,10 +175,10 @@ func (p *program) runForever(ctx context.Context) {
 	} else {
 		cfg = updated
 	}
-	logx.Info("config", "bridgeID=%s api=%s bridgeAddr=%s folders=%d version=%s",
-		cfg.BridgeID, cfg.APIBaseURL, cfg.BridgeAddr(), len(cfg.Folders), cfg.Version)
+	logx.Info("config", "bridgeID=%s api=%s gateway=%s bridgeAddr=%s folders=%d version=%s",
+		cfg.BridgeID, cfg.APIBaseURL, cfg.GatewayURL, cfg.BridgeAddr(), len(cfg.Folders), cfg.Version)
 	if cfg.ClientID == "" || cfg.ClientSecret == "" {
-		logx.Warn("bridge", "no client credentials in config; sync & heartbeat will be rejected (HTTP 401) — re-run `bridge pair <code>`")
+		logx.Warn("bridge", "no client credentials in config; sync and the connection to ViaVeritas will be refused: re-run `bridge pair <code>`")
 	}
 
 	// The config as it is on disk: switches turned here, in the dashboard or by
@@ -210,15 +210,18 @@ func (p *program) runForever(ctx context.Context) {
 	p.updater.Resume(ctx)
 	heartbeat.SetUpdateStatus(p.updater.Status)
 	control.OnUpdate(func() error { return p.updater.Now(nil, selfupdate.ByComputer) }, p.updater.Status)
-	apisocket.OnConnect(func(context.Context) {
-		p.updater.Confirm()
-		telemetry.Default.Flush()
-	})
-	apisocket.Handle("update", p.handleUpdate(live))
+	// The gateway's welcome confirms an update just installed; each heartbeat
+	// it takes brings the release on offer.
+	gateway.OnConnect(func(context.Context) { p.updater.Confirm() })
+	gateway.OnHeartbeat(func(a heartbeat.Answer) { p.updater.Offered(a.Update) })
+	gateway.Handle("update", p.handleUpdate(live))
+	// What the bridge reports: its events, its inventory, posture and metrics.
+	reports := outbox.New(telemetry.Default)
+	gateway.UseReports(reports)
 	// Terminals and commands from ViaVeritas, and AI sessions' shells, as this computer allows them.
 	terminal.Register(streams.Default, live.Get)
-	apisocket.Handle(protocol.EventAITouch, terminal.HandleTouch)
-	apisocket.Handle(protocol.EventAIExtend, terminal.HandleExtend)
+	gateway.Handle(protocol.EventAITouch, terminal.HandleTouch)
+	gateway.Handle(protocol.EventAIExtend, terminal.HandleExtend)
 	// What ViaVeritas reaches through this computer, while connections are on.
 	proxy.Register(streams.Default)
 	// The logs this computer lets ViaVeritas read, live.
@@ -228,11 +231,11 @@ func (p *program) runForever(ctx context.Context) {
 	fileops.Register(live, streams.Default)
 	// Terminals, commands, logs and the file browser's files that go direct to
 	// the browser, and the sessions the bridge records itself, uploaded
-	// whenever the socket is up.
-	direct := rtc.New(streams.Default, heartbeat.ICEServers, apisocket.Emit)
-	apisocket.HandleThen(protocol.EventRTCOffer, direct.Offer)
-	apisocket.Handle(protocol.EventRTCCandidate, direct.Candidate)
-	apisocket.Handle(protocol.EventStreamTail, direct.Tail)
+	// whenever the bridge is connected.
+	direct := rtc.New(streams.Default, heartbeat.ICEServers, gateway.Send)
+	gateway.HandleThen(protocol.EventRTCOffer, direct.Offer)
+	gateway.Handle(protocol.EventRTCCandidate, direct.Candidate)
+	gateway.Handle(protocol.EventStreamTail, direct.Tail)
 	if spool, err := recording.Open(filepath.Join(config.Dir(), "recordings")); err != nil {
 		logx.Warn("recording", "sessions recorded here can't be kept, so none opens: %v", err)
 	} else {
@@ -242,9 +245,8 @@ func (p *program) runForever(ctx context.Context) {
 			}
 			return nil
 		})
-		apisocket.OnConnect(func(ctx context.Context) { spool.Run(ctx, apisocket.EmitAck) })
+		gateway.OnConnect(func(ctx context.Context) { spool.Run(ctx, gateway.Ask) })
 	}
-	p.run(func() { telemetry.Default.Run(ctx, sendEvents) })
 
 	// The dashboard and the CLI ask the running service how it stands.
 	p.run(func() {
@@ -254,21 +256,17 @@ func (p *program) runForever(ctx context.Context) {
 	})
 
 	// What it says of its computer: the inventory, metrics, live samples and speedtests.
-	mon := newMonitoring(live)
+	mon := newMonitoring(live, reports)
 	mon.run(ctx, p)
 	registerDiagnostics(live, mon, p.updater)
 
-	logx.Info("bridge", "starting the sync loop (interval=%s) and the heartbeat (every %s)", cfg.ScanInterval(), heartbeat.Interval)
+	logx.Info("bridge", "starting the sync loop (interval=%s)", cfg.ScanInterval())
 	p.run(func() { p.syncLoop(ctx, live) })
-	p.run(func() { p.heartbeatLoop(ctx, live) })
 
-	// The socket the API sends its commands and streams on, and its switches.
-	if cfg.OrganizationID != "" {
-		logx.Info("bridge", "starting the API socket")
-		p.run(func() { apisocket.Run(ctx, live) })
-	} else {
-		logx.Warn("bridge", "API socket disabled: organization_id missing; re-run `bridge pair <code>` to populate it — changes made in the portal can't reach this bridge until then")
-	}
+	// The connection to ViaVeritas: the heartbeat, the reports, what
+	// ViaVeritas asks and sends, and the streams. A bridge paired before the
+	// claim named its gateway goes on without it until it is paired again.
+	p.run(func() { gateway.Run(ctx, live) })
 
 	if cfg.BridgeAddr() != "" {
 		logx.Info("bridge", "starting HTTP API supervisor on %s", cfg.BridgeAddr())
@@ -362,29 +360,9 @@ func (p *program) syncLoop(ctx context.Context, live *config.Live) {
 	}
 }
 
-// heartbeatLoop tells ViaVeritas how the bridge stands every heartbeat.Interval,
-// or sooner when nudged (a switch changed, a sync ended differently), as
-// heartbeat.Pace allows.
-func (p *program) heartbeatLoop(ctx context.Context, live *config.Live) {
-	url := httpx.NormalizeURL(live.Get().APIBaseURL, "/bridges/heartbeat")
-	client := httpx.Client(10 * time.Second)
-	for {
-		cfg := live.Get()
-		sent := time.Now()
-		answer := heartbeat.Send(ctx, cfg, client, url, heartbeat.SyncResult())
-		if answer.OK && p.updater != nil {
-			p.updater.Confirm()
-			p.updater.Offered(answer.Update)
-		}
-		if !heartbeat.Pace(ctx, sent, answer) {
-			return
-		}
-	}
-}
-
 // handleUpdate is someone in ViaVeritas asking for the update now: it answers
 // once the update starts or why it can't, and goes on by itself.
-func (p *program) handleUpdate(live *config.Live) apisocket.Handler {
+func (p *program) handleUpdate(live *config.Live) gateway.Handler {
 	return func(_ context.Context, data json.RawMessage) any {
 		var offer selfupdate.Offer
 		if err := json.Unmarshal(data, &offer); err != nil {
@@ -420,24 +398,6 @@ func (p *program) restartForUpdate() {
 	}
 	logx.Info("bridge", "ending so the service starts again with the version in place")
 	os.Exit(exitRestart)
-}
-
-// sendEvents hands telemetry events to ViaVeritas, which answers how many it kept.
-func sendEvents(ctx context.Context, events []telemetry.Event) error {
-	answer, err := apisocket.EmitAck(ctx, "events", map[string]any{"items": events}, 15*time.Second)
-	if errors.Is(err, apisocket.ErrTooLarge) {
-		return fmt.Errorf("%w: %w", telemetry.ErrTooLarge, err)
-	}
-	if err != nil {
-		return err
-	}
-	var kept struct {
-		Stored *int `json:"stored"`
-	}
-	if json.Unmarshal(answer, &kept) != nil || kept.Stored == nil {
-		return fmt.Errorf("ViaVeritas didn't keep the events: %s", answer)
-	}
-	return nil
 }
 
 // runServiceProcess is the service-manager entrypoint: runs the kardianos

@@ -1,14 +1,10 @@
 package telemetry
 
 import (
-	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 )
 
 func newStore(t *testing.T) (*Store, string) {
@@ -44,77 +40,17 @@ func TestKeepsTheNewest(t *testing.T) {
 	}
 }
 
-func TestRunSendsAndForgets(t *testing.T) {
+func TestNotifiesWhenKept(t *testing.T) {
 	s, _ := newStore(t)
-	var mu sync.Mutex
-	failed, sent := false, 0
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go s.Run(ctx, func(_ context.Context, events []Event) error {
-		mu.Lock()
-		defer mu.Unlock()
-		if !failed {
-			failed = true
-			return errors.New("offline")
-		}
-		sent += len(events)
-		return nil
-	})
+	select {
+	case <-s.Notify():
+	default:
+	}
 	s.Record(Started, nil)
-	time.Sleep(50 * time.Millisecond)
-	s.Record(Stopped, nil)
-	for deadline := time.Now().Add(2 * time.Second); len(s.Pending()) > 0 && time.Now().Before(deadline); {
-		time.Sleep(10 * time.Millisecond)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if left := s.Pending(); len(left) != 0 || !failed || sent != 2 {
-		t.Fatalf("failed=%v sent=%d still waiting=%+v", failed, sent, left)
-	}
-}
-
-func TestRunSendsFewerWhenTooLarge(t *testing.T) {
-	s, _ := newStore(t)
-	for i := 0; i < 7; i++ {
-		s.Record(Started, map[string]any{"n": i})
-	}
-	s.Record(Crashed, map[string]any{"huge": true})
-	var mu sync.Mutex
-	var sent []float64
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	// At most two fit in one message, and the crash fits in none.
-	go s.Run(ctx, func(_ context.Context, events []Event) error {
-		mu.Lock()
-		defer mu.Unlock()
-		for _, ev := range events {
-			if ev.Kind == Crashed {
-				return ErrTooLarge
-			}
-		}
-		if len(events) > 2 {
-			return ErrTooLarge
-		}
-		for _, ev := range events {
-			sent = append(sent, ev.Detail["n"].(float64))
-		}
-		return nil
-	})
-	for deadline := time.Now().Add(2 * time.Second); len(s.Pending()) > 0 && time.Now().Before(deadline); {
-		time.Sleep(10 * time.Millisecond)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if left := s.Pending(); len(left) != 0 {
-		t.Fatalf("still waiting: %+v", left)
-	}
-	if len(sent) != 7 {
-		t.Fatalf("sent %v, want the 7 that fit, in order", sent)
-	}
-	for i, n := range sent {
-		if n != float64(i) {
-			t.Fatalf("sent %v, want them in order", sent)
-		}
+	select {
+	case <-s.Notify():
+	default:
+		t.Fatal("a kept event isn't told")
 	}
 }
 

@@ -143,7 +143,7 @@ func migrateState(from string) error {
 	}
 	var left []string
 	cfg, err := config.Update(func(c *config.Config) error {
-		c.APIBaseURL, c.BridgeID, c.OrganizationID = old.APIBaseURL, old.BridgeID, old.OrganizationID
+		c.APIBaseURL, c.GatewayURL, c.BridgeID, c.OrganizationID = old.APIBaseURL, old.GatewayURL, old.BridgeID, old.OrganizationID
 		c.ClientID, c.ClientSecret, c.SigningKey = old.ClientID, old.ClientSecret, old.SigningKey
 		c.AllowedOrigin, c.TLSDomain, c.Subdomain = old.AllowedOrigin, old.TLSDomain, old.Subdomain
 		if old.BridgePort != 0 {

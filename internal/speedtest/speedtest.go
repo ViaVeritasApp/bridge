@@ -2,7 +2,7 @@
 // ViaVeritas asks (a `speedtest` event with a one-time token): the round trip
 // of small requests, then data down and up over a few connections at once,
 // each direction for a few seconds or up to a limit, whichever comes first.
-// It talks to the API's own speedtest routes, so it measures the way to
+// It talks to the gateway's speedtest routes, so it measures the way to
 // ViaVeritas, not to the internet at large.
 package speedtest
 
@@ -55,10 +55,11 @@ type Result struct {
 
 const pings = 10
 
-// Run measures the way to the API at base.
+// Run measures the way to the speedtest routes at base (the https form of the
+// gateway_url, then /v1/speedtest).
 func Run(ctx context.Context, base string, req Request) Result {
 	started := time.Now()
-	base = strings.TrimRight(base, "/") + "/bridges/speedtest"
+	base = strings.TrimRight(base, "/")
 	req.Seconds = max(1, min(req.Seconds, 15))
 	req.Streams = max(1, min(req.Streams, 8))
 	if req.MaxBytes <= 0 {
@@ -86,7 +87,7 @@ func Run(ctx context.Context, base string, req Request) Result {
 		_, _ = io.Copy(io.Discard, res.Body)
 		res.Body.Close()
 		if res.StatusCode != http.StatusOK {
-			return failed("refused", fmt.Errorf("the API answered %s", res.Status))
+			return failed("refused", fmt.Errorf("the gateway answered %s", res.Status))
 		}
 		if i > 0 {
 			rtts = append(rtts, float64(time.Since(t).Microseconds())/1000)
@@ -108,7 +109,7 @@ func Run(ctx context.Context, base string, req Request) Result {
 		}
 		defer res.Body.Close()
 		if res.StatusCode != http.StatusOK {
-			return fmt.Errorf("the API answered %s", res.Status)
+			return fmt.Errorf("the gateway answered %s", res.Status)
 		}
 		_, err = io.Copy(io.Discard, &counter{r: res.Body, n: moved})
 		return err
@@ -125,7 +126,7 @@ func Run(ctx context.Context, base string, req Request) Result {
 		_, _ = io.Copy(io.Discard, res.Body)
 		res.Body.Close()
 		if res.StatusCode != http.StatusOK {
-			return fmt.Errorf("the API answered %s", res.Status)
+			return fmt.Errorf("the gateway answered %s", res.Status)
 		}
 		return nil
 	})

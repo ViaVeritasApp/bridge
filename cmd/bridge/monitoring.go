@@ -3,16 +3,16 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"sync"
 	"time"
 
-	"bridge/internal/apisocket"
 	"bridge/internal/config"
+	"bridge/internal/gateway"
 	"bridge/internal/inventory"
 	"bridge/internal/logx"
 	"bridge/internal/metrics"
+	"bridge/internal/outbox"
 	"bridge/internal/posture"
 	"bridge/internal/protocol"
 	"bridge/internal/speedtest"
@@ -26,11 +26,12 @@ const liveAtMost = 2 * time.Minute
 
 // monitoring is what the bridge says of its computer: the inventory when it
 // changes, a sample every metrics.Interval and every metrics.LiveInterval while
-// someone watches (each sent at once, kept while the socket is down; ViaVeritas
-// keeps them all), and a speedtest when asked. Each runs only while its feature does.
+// someone watches (each reported at once, kept in the outbox until acked;
+// ViaVeritas keeps them all), and a speedtest when asked. Each runs only while
+// its feature does.
 type monitoring struct {
 	live    *config.Live
-	buffer  metrics.Buffer
+	reports *outbox.Outbox
 	posture *posture.Collector
 
 	invMu    sync.Mutex
@@ -47,12 +48,12 @@ type monitoring struct {
 	testing sync.Mutex
 }
 
-func newMonitoring(live *config.Live) *monitoring {
-	m := &monitoring{live: live, recheck: make(chan struct{}, 1), wake: make(chan struct{}, 1)}
+func newMonitoring(live *config.Live, reports *outbox.Outbox) *monitoring {
+	m := &monitoring{live: live, reports: reports, recheck: make(chan struct{}, 1), wake: make(chan struct{}, 1)}
 	m.posture = posture.NewCollector(func() (bool, bool) {
 		cfg := live.Get()
 		return cfg.Effective(config.FeatureInventory), cfg.Effective(config.FeatureInventoryPersonal)
-	}, sendPosture)
+	}, m.sendPosture)
 	live.OnChange(func(old, next config.Config) {
 		m.posture.Changed()
 		for _, f := range []config.Feature{config.FeatureInventory, config.FeatureInventoryPersonal} {
@@ -61,17 +62,19 @@ func newMonitoring(live *config.Live) *monitoring {
 					m.invMu.Lock()
 					m.inv, m.invHash = nil, ""
 					m.invMu.Unlock()
+					// What waits to be reported goes too: nothing the switch now holds back leaves later.
+					reports.DropInventory(f == config.FeatureInventoryPersonal)
 				}
 				m.collectAgain()
 			}
 		}
 		if !next.Effective(config.FeatureMetrics) {
-			m.buffer.Clear()
+			reports.DropMetrics()
 		}
 	})
-	apisocket.OnConnect(m.connected)
-	apisocket.Handle("live", m.handleLive)
-	apisocket.Handle("speedtest", m.handleSpeedtest)
+	gateway.OnConnect(m.connected)
+	gateway.Handle("live", m.handleLive)
+	gateway.Handle("speedtest", m.handleSpeedtest)
 	return m
 }
 
@@ -81,20 +84,20 @@ func (m *monitoring) run(ctx context.Context, p *program) {
 	p.run(func() { m.metricsLoop(ctx) })
 }
 
-// connected sends what ViaVeritas may have missed: the inventory, the posture, and the samples that waited.
+// connected reports again what ViaVeritas may have missed: the newest
+// inventory and each kind of posture. The outbox sends the rest that waits.
 func (m *monitoring) connected(ctx context.Context) {
 	m.invMu.Lock()
 	m.sentHash = ""
 	m.invMu.Unlock()
 	m.sendInventory()
 	m.posture.Connected()
-	m.flush()
 }
 
-func sendPosture(p protocol.Posture) error {
-	err := apisocket.Emit(protocol.EventPosture, p)
-	if errors.Is(err, apisocket.ErrTooLarge) {
-		logx.Warn("monitoring", "the %s posture wasn't sent: %v", p.Kind, err)
+func (m *monitoring) sendPosture(p protocol.Posture, personal bool) error {
+	err := m.reports.Posture(p, personal)
+	if err != nil {
+		logx.Warn("monitoring", "the %s posture wasn't reported: %v", p.Kind, err)
 	}
 	return err
 }
@@ -133,8 +136,8 @@ func (m *monitoring) collectAgain() {
 	}
 }
 
-// sendInventory sends the inventory when ViaVeritas doesn't have this one yet,
-// answering whether it went now, or why it couldn't.
+// sendInventory reports the inventory when ViaVeritas doesn't have this one
+// yet, answering whether it went into the outbox now, or why it couldn't.
 func (m *monitoring) sendInventory() (bool, error) {
 	m.invMu.Lock()
 	inv, hash, sent := m.inv, m.invHash, m.sentHash
@@ -147,20 +150,18 @@ func (m *monitoring) sendInventory() (bool, error) {
 		m.collectAgain()
 		return false, nil
 	}
-	if err := apisocket.Emit("inventory", map[string]any{"hash": hash, "inventory": inv}); err != nil {
-		if errors.Is(err, apisocket.ErrTooLarge) {
-			logx.Warn("monitoring", "the inventory wasn't sent: %v", err)
-		}
+	if err := m.reports.Inventory(hash, inv, inv.Personal != nil); err != nil {
+		logx.Warn("monitoring", "the inventory wasn't reported: %v", err)
 		return false, err
 	}
 	m.invMu.Lock()
 	m.sentHash = hash
 	m.invMu.Unlock()
-	logx.Debug("monitoring", "sent the inventory")
+	logx.Debug("monitoring", "reported the inventory")
 	return true, nil
 }
 
-// metricsLoop samples the computer and sends each sample at once: every
+// metricsLoop samples the computer and reports each sample at once: every
 // metrics.Interval, and every metrics.LiveInterval while someone watches.
 func (m *monitoring) metricsLoop(ctx context.Context) {
 	var sampler metrics.Sampler
@@ -178,38 +179,7 @@ func (m *monitoring) metricsLoop(ctx context.Context) {
 		case <-time.After(wait):
 		}
 		if m.live.Get().Effective(config.FeatureMetrics) {
-			m.buffer.Add(sampler.Take(ctx))
-			m.flush()
-		}
-	}
-}
-
-// flush sends the waiting samples, a batch at a time, while the socket takes them.
-// A batch over the socket's limit goes in halves; a sample too large alone is dropped.
-func (m *monitoring) flush() {
-	for m.buffer.Len() > 0 {
-		if !m.live.Get().Effective(config.FeatureMetrics) {
-			m.buffer.Clear()
-			return
-		}
-		batch := m.buffer.Take()
-		for len(batch) > 0 {
-			n := len(batch)
-			err := apisocket.Emit("metrics", map[string]any{"samples": batch[:n]})
-			for errors.Is(err, apisocket.ErrTooLarge) && n > 1 {
-				n /= 2
-				err = apisocket.Emit("metrics", map[string]any{"samples": batch[:n]})
-			}
-			switch {
-			case err == nil:
-				batch = batch[n:]
-			case errors.Is(err, apisocket.ErrTooLarge):
-				logx.Warn("monitoring", "a sample was dropped: %v", err)
-				batch = batch[1:]
-			default:
-				m.buffer.Return(batch)
-				return
-			}
+			m.reports.Sample(sampler.Take(ctx))
 		}
 	}
 }
@@ -247,7 +217,7 @@ func (m *monitoring) handleLive(_ context.Context, data json.RawMessage) any {
 	return map[string]any{"ok": true}
 }
 
-// handleSpeedtest runs a speedtest against the API, one at a time.
+// handleSpeedtest runs a speedtest against the gateway, one at a time.
 func (m *monitoring) handleSpeedtest(ctx context.Context, data json.RawMessage) any {
 	var req speedtest.Request
 	if err := json.Unmarshal(data, &req); err != nil || req.Token == "" {
@@ -262,7 +232,11 @@ func (m *monitoring) handleSpeedtest(ctx context.Context, data json.RawMessage) 
 	}
 	defer m.testing.Unlock()
 	logx.Info("monitoring", "running a speedtest for ViaVeritas")
-	res := speedtest.Run(ctx, cfg.APIBaseURL, req)
+	base := config.GatewayHTTPS(cfg.GatewayURL)
+	if base == "" {
+		return speedtest.Result{Code: "unreachable", Message: "this bridge has no gateway address"}
+	}
+	res := speedtest.Run(ctx, base+protocol.SpeedtestPath, req)
 	if res.OK {
 		logx.Ok("monitoring", "speedtest: %.1f ms, %.1f Mbit/s down, %.1f Mbit/s up", res.LatencyMS.Avg, res.DownloadBPS/1e6, res.UploadBPS/1e6)
 	} else {

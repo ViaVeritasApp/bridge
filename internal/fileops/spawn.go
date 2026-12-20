@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"time"
 
-	"bridge/internal/apisocket"
 	"bridge/internal/logx"
 	"bridge/internal/protocol"
 	"bridge/internal/utils"
@@ -20,7 +19,7 @@ import (
 // The most of the helper's output kept: its answer, then what it said on its
 // standard error, for the log.
 const (
-	maxHelperAnswer = apisocket.MaxMessage
+	maxHelperAnswer = protocol.MaxFrame
 	maxHelperStderr = 4 << 10
 	// helperGrace is how long the helper has to stop by itself, at its
 	// deadline or once told to stop, before it is killed.

@@ -1,5 +1,5 @@
 // Package fileops answers the file operations and transfers ViaVeritas asks
-// for on the bridge's socket (protocol.EventFiles, protocol.EventTransfer),
+// for through the gateway (protocol.EventFiles, protocol.EventTransfer),
 // behind the remote feature files_remote, and runs a member's file browser:
 // its session (a files stream) and the files read or written over its direct
 // channel (file_get, file_put streams). Each runs in a helper process of the
@@ -18,8 +18,8 @@ import (
 	"sync"
 	"time"
 
-	"bridge/internal/apisocket"
 	"bridge/internal/config"
+	"bridge/internal/gateway"
 	"bridge/internal/logx"
 	"bridge/internal/protocol"
 	"bridge/internal/streams"
@@ -91,15 +91,15 @@ func New(cfg func() config.Config) *Service {
 	return s
 }
 
-// Register answers files and transfer on the socket, offers the file
+// Register answers files and transfer asks, offers the file
 // browser's streams on reg, and stops what runs once files_remote stops or
 // the account sessions run as changes.
 func Register(live *config.Live, reg *streams.Registry) *Service {
 	s := New(live.Get)
 	live.OnChange(s.Enforce)
 	terminal.OnAISessionEnded(s.EndAISession)
-	apisocket.Handle(protocol.EventFiles, s.Files)
-	apisocket.Handle(protocol.EventTransfer, s.Transfer)
+	gateway.Handle(protocol.EventFiles, s.Files)
+	gateway.Handle(protocol.EventTransfer, s.Transfer)
 	s.RegisterStreams(reg)
 	return s
 }
@@ -291,7 +291,7 @@ func (s *Service) track(ctx context.Context, sess *session, ai string, fn func(c
 	if errors.As(context.Cause(ctx), &why) {
 		return refuse(why.Code, why.Message)
 	}
-	if len(answer) > apisocket.MaxMessage-4<<10 {
+	if len(answer) > protocol.MaxFrame-4<<10 {
 		return refuse(protocol.CodeFileTooLarge, "the answer is too large to send")
 	}
 	return answer

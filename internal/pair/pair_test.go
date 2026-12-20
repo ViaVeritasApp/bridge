@@ -55,3 +55,17 @@ func TestClaimOtherFailureKeepsTheAnswer(t *testing.T) {
 		t.Errorf("Claim = %#v, want a RefusedError with %s", err, MessageQuotaFull)
 	}
 }
+
+func TestClaimedGateway(t *testing.T) {
+	for _, tc := range []struct{ api, raw, want string }{
+		{"https://api.viaveritas.app", "wss://bridges.viaveritas.app/", "wss://bridges.viaveritas.app"},
+		{"https://api.viaveritas.app", "ws://bridges.viaveritas.app", ""},
+		{"http://localhost:3000", "ws://localhost:8090", "ws://localhost:8090"},
+		{"https://api.viaveritas.app", "https://bridges.viaveritas.app", ""},
+		{"https://api.viaveritas.app", "", ""},
+	} {
+		if got := claimedGateway(tc.api, tc.raw); got != tc.want {
+			t.Errorf("claimedGateway(%q, %q) = %q, want %q", tc.api, tc.raw, got, tc.want)
+		}
+	}
+}

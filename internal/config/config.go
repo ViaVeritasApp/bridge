@@ -19,7 +19,10 @@ import (
 )
 
 type Config struct {
-	APIBaseURL     string `json:"api_base_url"`
+	APIBaseURL string `json:"api_base_url"`
+	// GatewayURL is where the bridge keeps its connection to ViaVeritas
+	// (wss://…), as the claim answered it and the gateway's welcome since.
+	GatewayURL     string `json:"gateway_url,omitempty"`
 	BridgeID       string `json:"bridge_id,omitempty"`
 	OrganizationID string `json:"organization_id,omitempty"`
 	ClientID       string `json:"client_id,omitempty"`
@@ -48,7 +51,7 @@ type Config struct {
 	// doesn't name takes its default (Feature.Default).
 	Features map[Feature]bool `json:"features,omitempty"`
 	// PortalFeatures is ViaVeritas's switch for each feature, as it last said
-	// (the heartbeat's answer, or a `features` event on the socket).
+	// (the heartbeat's answer, or a `features` send from the gateway).
 	PortalFeatures map[Feature]bool `json:"portal_features,omitempty"`
 	// RemotePaused holds every remote feature (Feature.Remote), whatever the switches say.
 	RemotePaused bool `json:"remote_paused,omitempty"`

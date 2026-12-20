@@ -5,9 +5,9 @@ import (
 	"runtime"
 	"time"
 
-	"bridge/internal/apisocket"
 	"bridge/internal/config"
 	"bridge/internal/diagnostics"
+	"bridge/internal/gateway"
 	"bridge/internal/protocol"
 	"bridge/internal/selfupdate"
 	"bridge/internal/telemetry"
@@ -17,7 +17,7 @@ import (
 // variables are set before main runs.
 var processStarted = time.Now().UTC()
 
-// registerDiagnostics answers the diagnostics ViaVeritas asks for on the socket.
+// registerDiagnostics answers the diagnostics ViaVeritas asks for.
 func registerDiagnostics(live *config.Live, m *monitoring, updater *selfupdate.Manager) {
 	runner := diagnostics.New(diagnostics.Env{
 		Gate: func() (bool, bool) {
@@ -38,7 +38,7 @@ func registerDiagnostics(live *config.Live, m *monitoring, updater *selfupdate.M
 			return m.posture.Read(ctx, protocol.PostureUpdates)
 		},
 	})
-	apisocket.Handle(protocol.EventDiagnostic, runner.Handle)
+	gateway.Handle(protocol.EventDiagnostic, runner.Handle)
 }
 
 func agentHealth(cfg config.Config, m *monitoring, updater *selfupdate.Manager) protocol.AgentHealth {
@@ -48,12 +48,12 @@ func agentHealth(cfg config.Config, m *monitoring, updater *selfupdate.Manager) 
 		OS:         runtime.GOOS,
 		Arch:       config.ReleaseArch(),
 		StartedAt:  processStarted,
-		Reconnects: apisocket.Reconnects(),
+		Reconnects: gateway.Reconnects(),
 		RunAs:      string(cfg.SessionsRunAs()),
 		Features:   map[string]bool{},
-		Queued:     protocol.HealthQueued{Metrics: m.buffer.Len(), Telemetry: len(telemetry.Default.Pending())},
+		Queued:     protocol.HealthQueued{Metrics: m.reports.QueuedSamples(), Telemetry: len(telemetry.Default.Pending())},
 	}
-	if st := apisocket.CurrentStatus(); st.Connected {
+	if st := gateway.CurrentStatus(); st.Connected {
 		if since, err := time.Parse(time.RFC3339, st.Since); err == nil {
 			h.ConnectedSince = &since
 		}

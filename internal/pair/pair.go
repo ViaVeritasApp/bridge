@@ -44,6 +44,8 @@ type claimResp struct {
 	TLSKeyPEM      *string `json:"tls_key_pem"`
 	TLSFingerprint *string `json:"tls_fingerprint"`
 	TLSNotAfter    *string `json:"tls_not_after"`
+	// GatewayURL is where the bridge connects to ViaVeritas from now on.
+	GatewayURL string `json:"gateway_url"`
 }
 
 // Refusals a person pairing can act on.
@@ -80,6 +82,16 @@ func claimError(res *http.Response) error {
 		return ErrTooManyAttempts
 	}
 	return &RefusedError{Status: res.StatusCode, MessageCode: answer.MessageCode, Body: string(raw[:min(len(raw), 1024)])}
+}
+
+// claimedGateway is the claim's gateway_url as the bridge keeps it, or "" when
+// it doesn't take it: a pairing made over https never connects in the clear.
+func claimedGateway(apiBaseURL, raw string) string {
+	gw, ok := config.CleanGatewayURL(raw)
+	if !ok || (strings.HasPrefix(apiBaseURL, "https://") && !strings.HasPrefix(gw, "wss://")) {
+		return ""
+	}
+	return gw
 }
 
 // Name is the name a claim gives the bridge in ViaVeritas: this computer's.
@@ -138,6 +150,11 @@ func Claim(apiBaseURL, code, baseURL string) (config.Config, string, error) {
 	cfg.Subdomain = parsed.Subdomain
 	if cfg.ClientID == "" || cfg.ClientSecret == "" {
 		return cfg, "", fmt.Errorf("claim response did not include client credentials")
+	}
+	if gw := claimedGateway(apiBaseURL, parsed.GatewayURL); gw != "" {
+		cfg.GatewayURL = gw
+	} else {
+		logx.Warn("pair", "the claim gave no address to connect to ViaVeritas: the bridge syncs, but nothing from ViaVeritas reaches it until it is paired again")
 	}
 
 	// Persist the cert now when the API shipped it, so the bridge can boot

@@ -1,7 +1,6 @@
 package streams
 
 import (
-	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -15,7 +14,7 @@ const TailBytes = 64 << 10
 
 // directKinds may go direct (p2p); recordKinds may be recorded by the bridge
 // (record). channelOnlyKinds go direct only: their data and acks never go on
-// the socket, and they end when their channel does.
+// the connection, and they end when their channel does.
 var (
 	directKinds      = map[string]bool{"terminal": true, "exec": true, "logs": true, KindFileGet: true, KindFilePut: true}
 	recordKinds      = map[string]bool{"terminal": true, "exec": true}
@@ -107,7 +106,7 @@ func (s *Stream) keep(seq uint64, b []byte) {
 	s.tail = append(s.tail, b...)
 }
 
-// sendPiece sends a piece on the channel when there is one, else on the socket.
+// sendPiece sends a piece on the channel when there is one, else on the connection.
 func (s *Stream) sendPiece(ch Channel, seq uint64, b []byte) error {
 	if ch != nil && seq <= math.MaxUint32 && ch.Send(true, EncodePiece(uint32(seq), b)) == nil {
 		return nil
@@ -115,10 +114,10 @@ func (s *Stream) sendPiece(ch Channel, seq uint64, b []byte) error {
 	if s.channelOnly {
 		return ErrClosed
 	}
-	return s.sender.Emit(s.ctx, "stream_data", dataMsg{ID: s.ID, Seq: seq, D: base64.StdEncoding.EncodeToString(b)}, false)
+	return s.sender.Data(s.ctx, s.ID, seq, b)
 }
 
-// sendAck acks all that was read, on the channel when there is one, else on the socket.
+// sendAck acks all that was read, on the channel when there is one, else on the connection.
 func (s *Stream) sendAck(ch Channel, all int64) {
 	if ch != nil {
 		if b, err := json.Marshal(ChannelAck{T: "ack", Bytes: all}); err == nil && ch.Send(false, b) == nil {
@@ -128,7 +127,7 @@ func (s *Stream) sendAck(ch Channel, all int64) {
 	if s.channelOnly {
 		return
 	}
-	_ = s.sender.Emit(s.sockCtx, "stream_ack", ackMsg{ID: s.ID, Bytes: all}, true)
+	_ = s.sender.Text(s.sockCtx, "stream_ack", s.ID, ackMsg{Bytes: all}, true)
 }
 
 // acked takes an ack of a stream that goes direct, from either path: the
@@ -213,8 +212,8 @@ func (s *Stream) Drained(d time.Duration) bool {
 	}
 }
 
-// LeaveChannel moves the stream back to the socket when ch closed or failed:
-// what was sent and not acked goes again on the socket, and so does the
+// LeaveChannel moves the stream back to the connection when ch closed or failed:
+// what was sent and not acked goes again on the connection, and so does the
 // newest ack, which may have been lost with the channel. A stream that goes
 // direct only ends instead (CodeChannelLost).
 func (s *Stream) LeaveChannel(ch Channel) {
@@ -235,17 +234,17 @@ func (s *Stream) LeaveChannel(ch Channel) {
 		return
 	}
 	for _, p := range again {
-		if s.sender.Emit(s.ctx, "stream_data", dataMsg{ID: s.ID, Seq: p.seq, D: base64.StdEncoding.EncodeToString(p.data)}, false) != nil {
+		if s.sender.Data(s.ctx, s.ID, p.seq, p.data) != nil {
 			return
 		}
 	}
 	if ackedIn > 0 {
-		_ = s.sender.Emit(s.sockCtx, "stream_ack", ackMsg{ID: s.ID, Bytes: ackedIn}, true)
+		_ = s.sender.Text(s.sockCtx, "stream_ack", s.ID, ackMsg{Bytes: ackedIn}, true)
 	}
 }
 
 // FromChannel takes a message from the stream's channel: a piece of data,
-// read in seq order with what comes on the socket, or an ack.
+// read in seq order with what comes on the connection, or an ack.
 func (s *Stream) FromChannel(binary bool, msg []byte) {
 	if !binary {
 		var a ChannelAck

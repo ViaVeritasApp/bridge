@@ -1,11 +1,11 @@
 // Package streams carries what goes on for a while between ViaVeritas and this
 // computer (a terminal, a command's output, a connection into its network) as
-// streams on the bridge's socket. ViaVeritas opens one (stream_open, answered
-// by its ack); both sides send data (stream_data: base64, numbered by seq, at
-// most ChunkSize bytes each); each grants the other room to send more
-// (stream_ack, Window bytes at most unanswered); either ends it
-// (stream_close). A stream belongs to the socket it was opened on and ends with
-// it. What a stream may do is its kind's feature: a kind whose feature isn't
+// streams on the bridge's connection to the gateway. ViaVeritas opens one
+// (stream_open, answered with stream_opened); both sides send data (binary
+// frames numbered by seq, at most ChunkSize bytes each); each grants the other
+// room to send more (stream_ack, Window bytes at most unanswered); either ends
+// it (stream_close). A stream belongs to the connection it was opened on and
+// ends with it. What a stream may do is its kind's feature: a kind whose feature isn't
 // Effective is refused, and closed as soon as it stops being. A terminal, a
 // command or a log opened with p2p may also move its data and acks onto a
 // direct channel to the browser (direct.go), and one opened with record is
@@ -15,7 +15,6 @@ package streams
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,7 +30,7 @@ import (
 )
 
 const (
-	// ChunkSize is the most one stream_data carries: well under the API's 1 MB message limit once in base64.
+	// ChunkSize is the most one data frame carries.
 	ChunkSize = 32 << 10
 	// Window is how much a side sends before the other acks it.
 	Window = 256 << 10
@@ -91,10 +90,12 @@ func (r *Refusal) Error() string { return r.Message }
 // ErrClosed is what Read and Write answer once the stream has ended.
 var ErrClosed = errors.New("the stream is closed")
 
-// Sender emits events on the socket the streams were opened on. Data
-// (control false) waits behind acks, closes and pings.
+// Sender is the connection the streams were opened on. Text sends a frame of
+// type typ for stream id, ahead of data when control, else in turn with it;
+// Data sends a piece of the stream's bytes, behind control frames.
 type Sender interface {
-	Emit(ctx context.Context, event string, data any, control bool) error
+	Text(ctx context.Context, typ, id string, data any, control bool) error
+	Data(ctx context.Context, id string, seq uint64, b []byte) error
 }
 
 // User is who opened a stream in ViaVeritas.
@@ -137,14 +138,7 @@ type OpenAnswer struct {
 	Message string `json:"message,omitempty"`
 }
 
-type dataMsg struct {
-	ID  string `json:"id"`
-	Seq uint64 `json:"seq"`
-	D   string `json:"d"`
-}
-
 type ackMsg struct {
-	ID string `json:"id"`
 	// Bytes is room granted on a stream that doesn't go direct, and all that was
 	// read since it opened on one that does (p2p), so either path's newest wins.
 	Bytes int64 `json:"bytes"`
@@ -154,18 +148,12 @@ type ackMsg struct {
 }
 
 type closeMsg struct {
-	ID       string `json:"id"`
 	Code     string `json:"code,omitempty"`
 	Message  string `json:"message,omitempty"`
 	ExitCode *int   `json:"exit_code,omitempty"`
 	// What went each way, for ViaVeritas's record of the session.
 	BytesIn  int64 `json:"bytes_in"`
 	BytesOut int64 `json:"bytes_out"`
-}
-
-type resizeMsg struct {
-	ID string `json:"id"`
-	Size
 }
 
 // Info is an open stream, as the dashboard lists it.
@@ -203,7 +191,7 @@ func New() *Registry {
 	return &Registry{kinds: map[string]kind{}, open: map[string]*Stream{}, config: config.LoadOrDefaults}
 }
 
-// Default is the service's registry: the socket attaches to it, the dashboard lists it.
+// Default is the service's registry: the gateway connection attaches to it, the dashboard lists it.
 var Default = New()
 
 // Handle offers a kind of stream: feature decides whether it may run ("" for
@@ -236,7 +224,7 @@ func (r *Registry) SetRecorder(fn func(id string) Tap) {
 	r.recorder = fn
 }
 
-// Attach takes a new socket: streams open on it from now on.
+// Attach takes a new connection: streams open on it from now on.
 func (r *Registry) Attach(ctx context.Context, s Sender) {
 	r.Detach()
 	r.mu.Lock()
@@ -244,8 +232,8 @@ func (r *Registry) Attach(ctx context.Context, s Sender) {
 	r.ctx, r.sender = ctx, s
 }
 
-// Detach ends every stream with the socket they were on: nothing is sent, the
-// socket is gone.
+// Detach ends every stream with the connection they were on: nothing is
+// sent, the connection is gone.
 func (r *Registry) Detach() {
 	r.mu.Lock()
 	open := r.open
@@ -400,43 +388,31 @@ func (r *Registry) get(id string) *Stream {
 	return r.open[id]
 }
 
-// Data takes a stream_data: called by the socket's reader, it never blocks.
-func (r *Registry) Data(raw json.RawMessage) {
-	var m dataMsg
-	if json.Unmarshal(raw, &m) != nil {
-		return
-	}
-	s := r.get(m.ID)
+// Data takes a piece of a stream's bytes: called by the connection's reader,
+// it never blocks.
+func (r *Registry) Data(id string, seq uint64, b []byte) {
+	s := r.get(id)
 	if s == nil {
 		return
 	}
 	if s.channelOnly {
-		s.end(CodeFlow, "data for a stream that goes direct only came on the socket", nil)
-		return
-	}
-	if len(m.D) > base64.StdEncoding.EncodedLen(ChunkSize) {
-		s.end(CodeFlow, "a chunk was larger than a stream's chunks can be", nil)
-		return
-	}
-	b, err := base64.StdEncoding.DecodeString(m.D)
-	if err != nil {
-		s.end(CodeInvalid, "unreadable data", nil)
+		s.end(CodeFlow, "data for a stream that goes direct only came on the connection", nil)
 		return
 	}
 	if len(b) > ChunkSize {
 		s.end(CodeFlow, "a chunk was larger than a stream's chunks can be", nil)
 		return
 	}
-	s.receive(m.Seq, b)
+	s.receive(seq, append([]byte(nil), b...))
 }
 
 // Ack takes a stream_ack: room to send more.
-func (r *Registry) Ack(raw json.RawMessage) {
+func (r *Registry) Ack(id string, raw json.RawMessage) {
 	var m ackMsg
 	if json.Unmarshal(raw, &m) != nil {
 		return
 	}
-	if s := r.get(m.ID); s != nil && !s.channelOnly {
+	if s := r.get(id); s != nil && !s.channelOnly {
 		if s.p2p {
 			s.acked(m.Bytes, m.Reset)
 		} else {
@@ -446,32 +422,32 @@ func (r *Registry) Ack(raw json.RawMessage) {
 }
 
 // Close takes a stream_close: ViaVeritas ended it.
-func (r *Registry) Close(raw json.RawMessage) {
+func (r *Registry) Close(id string, raw json.RawMessage) {
 	var m closeMsg
 	if json.Unmarshal(raw, &m) != nil {
 		return
 	}
-	if s := r.get(m.ID); s != nil {
+	if s := r.get(id); s != nil {
 		s.closeRemote(m.Code, m.Message)
 	}
 }
 
 // Resize takes a stream_resize: a terminal's new size.
-func (r *Registry) Resize(raw json.RawMessage) {
-	var m resizeMsg
+func (r *Registry) Resize(id string, raw json.RawMessage) {
+	var m Size
 	if json.Unmarshal(raw, &m) != nil || m.Cols <= 0 || m.Rows <= 0 {
 		return
 	}
-	if s := r.get(m.ID); s != nil {
+	if s := r.get(id); s != nil {
 		select {
-		case s.resizes <- m.Size:
+		case s.resizes <- m:
 		default: // the handler hasn't taken the last ones: the newest is what counts
 			select {
 			case <-s.resizes:
 			default:
 			}
 			select {
-			case s.resizes <- m.Size:
+			case s.resizes <- m:
 			default:
 			}
 		}
@@ -611,7 +587,7 @@ func (s *Stream) Describe(v any) {
 
 // EndedWith is the code this side closed the stream with (End, Enforce, the
 // handler's Close), or "" while it is open, and when ViaVeritas closed it or
-// the socket went.
+// the connection went.
 func (s *Stream) EndedWith() string {
 	if c := s.endedAs.Load(); c != nil {
 		return *c
@@ -712,7 +688,7 @@ func (s *Stream) Read(p []byte) (int, error) {
 			case grant > 0 && s.p2p:
 				s.sendAck(ch, all)
 			case grant > 0:
-				_ = s.sender.Emit(s.sockCtx, "stream_ack", ackMsg{ID: s.ID, Bytes: int64(grant)}, true)
+				_ = s.sender.Text(s.sockCtx, "stream_ack", s.ID, ackMsg{Bytes: int64(grant)}, true)
 			}
 			return n, nil
 		}
@@ -797,14 +773,9 @@ func (s *Stream) Close(code, message string) {
 }
 
 // Info tells ViaVeritas something about the stream while it is open (what a
-// terminal runs as): a stream_info event carrying fields and the stream's id.
+// terminal runs as): a stream_info carrying fields.
 func (s *Stream) Info(fields map[string]any) {
-	msg := map[string]any{}
-	for k, v := range fields {
-		msg[k] = v
-	}
-	msg["id"] = s.ID
-	_ = s.sender.Emit(s.sockCtx, "stream_info", msg, true)
+	_ = s.sender.Text(s.sockCtx, "stream_info", s.ID, fields, true)
 }
 
 // end closes the stream from this side, telling ViaVeritas why, once.
@@ -819,7 +790,7 @@ func (s *Stream) end(code, message string, exitCode *int) {
 	if tell {
 		s.endedAs.Store(&code)
 	}
-	// What is still on its way over the channel goes again on the socket, ahead of the close.
+	// What is still on its way over the channel goes again on the connection, ahead of the close.
 	var again []piece
 	if s.ch != nil {
 		if !s.channelOnly {
@@ -830,16 +801,16 @@ func (s *Stream) end(code, message string, exitCode *int) {
 	s.mu.Unlock()
 	if tell && s.sockCtx.Err() == nil {
 		for _, pc := range again {
-			_ = s.sender.Emit(s.sockCtx, "stream_data", dataMsg{ID: s.ID, Seq: pc.seq, D: base64.StdEncoding.EncodeToString(pc.data)}, false)
+			_ = s.sender.Data(s.sockCtx, s.ID, pc.seq, pc.data)
 		}
 		// Queued with the data, behind what the stream sent before it: as control it could overtake its last chunks.
-		_ = s.sender.Emit(s.sockCtx, "stream_close", closeMsg{ID: s.ID, Code: code, Message: message, ExitCode: exitCode, BytesIn: s.bytesIn.Load(), BytesOut: s.bytesOut.Load()}, false)
+		_ = s.sender.Text(s.sockCtx, "stream_close", s.ID, closeMsg{Code: code, Message: message, ExitCode: exitCode, BytesIn: s.bytesIn.Load(), BytesOut: s.bytesOut.Load()}, false)
 	}
 	// ViaVeritas closed it: once its handler is done, the close goes back with
 	// ViaVeritas's code and what went each way, for its record. A close for
 	// a stream the bridge no longer has is let be, so this never answers itself.
 	if !tell && s.sockCtx.Err() == nil {
-		_ = s.sender.Emit(s.sockCtx, "stream_close", closeMsg{ID: s.ID, Code: remote, BytesIn: s.bytesIn.Load(), BytesOut: s.bytesOut.Load()}, false)
+		_ = s.sender.Text(s.sockCtx, "stream_close", s.ID, closeMsg{Code: remote, BytesIn: s.bytesIn.Load(), BytesOut: s.bytesOut.Load()}, false)
 	}
 	s.finish(code)
 }
@@ -865,7 +836,7 @@ func (s *Stream) closeRemote(code, message string) {
 	s.finish(why)
 }
 
-// stop ends the stream with its socket: there is nothing to tell.
+// stop ends the stream with its connection: there is nothing to tell.
 func (s *Stream) stop() {
 	s.mu.Lock()
 	already := s.closed

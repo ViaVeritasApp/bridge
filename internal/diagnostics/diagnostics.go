@@ -1,5 +1,5 @@
 // Package diagnostics answers the checks ViaVeritas asks a bridge to run on
-// its computer over the socket (`diagnostic {name, params}`, acked): read-only,
+// its computer (the `diagnostic {name, params}` ask): read-only,
 // in the bridge's own process, a few at once and each bounded in time.
 package diagnostics
 

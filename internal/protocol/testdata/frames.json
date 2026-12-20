@@ -1,0 +1,696 @@
+{
+ "text": [
+  {
+   "name": "hello",
+   "direction": "bridge_to_gateway",
+   "frame": {
+    "type": "hello",
+    "data": {
+     "protocol": 4,
+     "version": "1.9.0",
+     "os": "linux",
+     "arch": "amd64",
+     "capabilities": [
+      "files",
+      "metrics",
+      "updates",
+      "p2p",
+      "recording"
+     ]
+    }
+   }
+  },
+  {
+   "name": "welcome",
+   "direction": "gateway_to_bridge",
+   "frame": {
+    "type": "welcome",
+    "data": {
+     "conn_id": "0193f6a1-5555-7000-8000-000000000001",
+     "protocol": 4,
+     "heartbeat_seconds": 30,
+     "gateway_url": "wss://bridges-dev.viaveritas.app"
+    }
+   }
+  },
+  {
+   "name": "heartbeat",
+   "direction": "bridge_to_gateway",
+   "frame": {
+    "type": "heartbeat",
+    "id": "hb-1",
+    "data": {
+     "version": "1.9.0",
+     "free_bytes": 512000000,
+     "base_url": "http://192.168.1.20:8443",
+     "has_signing_key": true,
+     "os": "linux",
+     "arch": "amd64",
+     "hostname": "nas",
+     "protocol": 4,
+     "features": {
+      "files": true,
+      "metrics": true
+     },
+     "paused": false,
+     "capabilities": [
+      "updates",
+      "p2p"
+     ]
+    }
+   }
+  },
+  {
+   "name": "heartbeat_answer",
+   "direction": "gateway_to_bridge",
+   "frame": {
+    "type": "heartbeat_answer",
+    "id": "hb-1",
+    "data": {
+     "allowed_origin": [
+      "https://portal-dev.viaveritas.app",
+      "https://localhost",
+      "capacitor://localhost"
+     ],
+     "portal_features": {
+      "files": true
+     },
+     "ice_servers": [
+      {
+       "urls": [
+        "stun:stun.viaveritas.app:3478"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "heartbeat_answer_retry",
+   "direction": "gateway_to_bridge",
+   "frame": {
+    "type": "heartbeat_answer",
+    "id": "hb-2",
+    "error": {
+     "code": "retry",
+     "after_ms": 5000
+    }
+   }
+  },
+  {
+   "name": "report_metrics",
+   "direction": "bridge_to_gateway",
+   "frame": {
+    "type": "report",
+    "id": "0193f6a1-0000-7000-8000-000000000001",
+    "kind": "metrics",
+    "data": {
+     "samples": [
+      {
+       "t": 1766232000000,
+       "v": [
+        {
+         "m": "cpu_percent",
+         "v": 12.5
+        }
+       ]
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "report_events",
+   "direction": "bridge_to_gateway",
+   "frame": {
+    "type": "report",
+    "id": "0193f6a1-0000-7000-8000-000000000002",
+    "kind": "events",
+    "data": {
+     "items": [
+      {
+       "id": "ev-1",
+       "at": "2026-12-20T12:00:00Z",
+       "kind": "update_installed",
+       "version": "1.9.0"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "report_inventory",
+   "direction": "bridge_to_gateway",
+   "frame": {
+    "type": "report",
+    "id": "0193f6a1-0000-7000-8000-000000000003",
+    "kind": "inventory",
+    "data": {
+     "hash": "ab12",
+     "inventory": {
+      "host": {
+       "os": "linux"
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "report_posture",
+   "direction": "bridge_to_gateway",
+   "frame": {
+    "type": "report",
+    "id": "0193f6a1-0000-7000-8000-000000000004",
+    "kind": "posture",
+    "data": {
+     "kind": "firewall",
+     "hash": "cd34",
+     "collected_at": "2026-12-20T12:00:00Z",
+     "data": {
+      "enabled": true
+     }
+    }
+   }
+  },
+  {
+   "name": "report_ack_ok",
+   "direction": "gateway_to_bridge",
+   "frame": {
+    "type": "report_ack",
+    "id": "0193f6a1-0000-7000-8000-000000000001",
+    "data": {
+     "status": "ok"
+    }
+   }
+  },
+  {
+   "name": "report_ack_events",
+   "direction": "gateway_to_bridge",
+   "frame": {
+    "type": "report_ack",
+    "id": "0193f6a1-0000-7000-8000-000000000002",
+    "data": {
+     "status": "ok",
+     "answer": {
+      "stored": 1
+     }
+    }
+   }
+  },
+  {
+   "name": "report_ack_retry",
+   "direction": "gateway_to_bridge",
+   "frame": {
+    "type": "report_ack",
+    "id": "0193f6a1-0000-7000-8000-000000000003",
+    "data": {
+     "status": "retry",
+     "after_ms": 5000
+    }
+   }
+  },
+  {
+   "name": "report_ack_dropped",
+   "direction": "gateway_to_bridge",
+   "frame": {
+    "type": "report_ack",
+    "id": "0193f6a1-0000-7000-8000-000000000004",
+    "data": {
+     "status": "dropped"
+    }
+   }
+  },
+  {
+   "name": "ask_recording_urls",
+   "direction": "bridge_to_gateway",
+   "frame": {
+    "type": "ask",
+    "id": "a-1",
+    "event": "recording_urls",
+    "data": {
+     "session_id": "0193f6a1-2b3c-7d4e-8f50-6172839405a6",
+     "from_seq": 0,
+     "count": 4
+    }
+   }
+  },
+  {
+   "name": "ask_recording_chunk",
+   "direction": "bridge_to_gateway",
+   "frame": {
+    "type": "ask",
+    "id": "a-2",
+    "event": "recording_chunk",
+    "data": {
+     "session_id": "0193f6a1-2b3c-7d4e-8f50-6172839405a6",
+     "seq": 0,
+     "bytes": 1024,
+     "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+    }
+   }
+  },
+  {
+   "name": "answer_to_bridge",
+   "direction": "gateway_to_bridge",
+   "frame": {
+    "type": "answer",
+    "id": "a-1",
+    "data": {
+     "ok": true,
+     "urls": [
+      {
+       "seq": 0,
+       "url": "https://storage.example/put/0"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "answer_to_bridge_retry",
+   "direction": "gateway_to_bridge",
+   "frame": {
+    "type": "answer",
+    "id": "a-2",
+    "error": {
+     "code": "retry",
+     "after_ms": 5000
+    }
+   }
+  },
+  {
+   "name": "answer_to_bridge_unknown",
+   "direction": "gateway_to_bridge",
+   "frame": {
+    "type": "answer",
+    "id": "a-3",
+    "error": {
+     "code": "unknown_event"
+    }
+   }
+  },
+  {
+   "name": "ask_command",
+   "direction": "gateway_to_bridge",
+   "frame": {
+    "type": "ask",
+    "id": "0193f6a1-6666-7000-8000-000000000001",
+    "event": "command",
+    "data": {
+     "id": "cmd-1",
+     "type": "delete",
+     "paths": [
+      "/srv/old.txt"
+     ]
+    }
+   }
+  },
+  {
+   "name": "ask_update",
+   "direction": "gateway_to_bridge",
+   "frame": {
+    "type": "ask",
+    "id": "0193f6a1-6666-7000-8000-000000000002",
+    "event": "update",
+    "data": {
+     "version": "1.4.0",
+     "asset": "bridge_1.4.0_linux_amd64.tar.gz",
+     "url": "https://github.com/ViaVeritasApp/bridge/releases/download/v1.4.0/bridge_1.4.0_linux_amd64.tar.gz",
+     "sums_url": "https://github.com/ViaVeritasApp/bridge/releases/download/v1.4.0/SHA256SUMS",
+     "signature_url": "https://github.com/ViaVeritasApp/bridge/releases/download/v1.4.0/SHA256SUMS.sig",
+     "size": 9437184,
+     "asked_by": "Ada Member"
+    }
+   }
+  },
+  {
+   "name": "answer_from_bridge",
+   "direction": "bridge_to_gateway",
+   "frame": {
+    "type": "answer",
+    "id": "0193f6a1-6666-7000-8000-000000000001",
+    "data": {
+     "items": [
+      {
+       "path": "/srv/old.txt",
+       "ok": true
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "answer_from_bridge_unknown",
+   "direction": "bridge_to_gateway",
+   "frame": {
+    "type": "answer",
+    "id": "0193f6a1-6666-7000-8000-000000000002",
+    "error": {
+     "code": "unknown_event",
+     "message": "this bridge has no handler for update"
+    }
+   }
+  },
+  {
+   "name": "send_features",
+   "direction": "gateway_to_bridge",
+   "frame": {
+    "type": "send",
+    "event": "features",
+    "data": {
+     "portal": {
+      "files": true,
+      "terminal": false
+     }
+    }
+   }
+  },
+  {
+   "name": "send_live",
+   "direction": "gateway_to_bridge",
+   "frame": {
+    "type": "send",
+    "event": "live",
+    "data": {
+     "seconds": 60
+    }
+   }
+  },
+  {
+   "name": "send_rtc_candidate_to_bridge",
+   "direction": "gateway_to_bridge",
+   "frame": {
+    "type": "send",
+    "event": "rtc_candidate",
+    "data": {
+     "session_id": "0193f6a1-2b3c-7d4e-8f50-6172839405a6",
+     "candidate": {
+      "candidate": "candidate:1 1 udp 2122260223 192.0.2.1 54321 typ host",
+      "sdpMid": "0",
+      "sdpMLineIndex": 0
+     }
+    }
+   }
+  },
+  {
+   "name": "send_ai_touch",
+   "direction": "gateway_to_bridge",
+   "frame": {
+    "type": "send",
+    "event": "ai_touch",
+    "data": {
+     "id": "0193f6a1-2b3c-7d4e-8f50-6172839405a6"
+    }
+   }
+  },
+  {
+   "name": "send_ai_extend",
+   "direction": "gateway_to_bridge",
+   "frame": {
+    "type": "send",
+    "event": "ai_extend",
+    "data": {
+     "id": "0193f6a1-2b3c-7d4e-8f50-6172839405a6",
+     "ends_at": "2026-12-20T13:00:00.000Z",
+     "window_seconds": 600
+    }
+   }
+  },
+  {
+   "name": "send_rtc_candidate_from_bridge",
+   "direction": "bridge_to_gateway",
+   "frame": {
+    "type": "send",
+    "event": "rtc_candidate",
+    "data": {
+     "session_id": "0193f6a1-2b3c-7d4e-8f50-6172839405a6",
+     "candidate": null
+    }
+   }
+  },
+  {
+   "name": "send_rtc_state",
+   "direction": "bridge_to_gateway",
+   "frame": {
+    "type": "send",
+    "event": "rtc_state",
+    "data": {
+     "session_id": "0193f6a1-2b3c-7d4e-8f50-6172839405a6",
+     "state": "connected"
+    }
+   }
+  },
+  {
+   "name": "stream_open",
+   "direction": "api_to_gateway",
+   "frame": {
+    "type": "stream_open",
+    "id": "0193f6a1-2b3c-7d4e-8f50-6172839405a6",
+    "data": {
+     "id": "0193f6a1-2b3c-7d4e-8f50-6172839405a6",
+     "kind": "terminal",
+     "user": {
+      "id": "0193f6a0-0000-7000-8000-0000000000bb",
+      "name": "Maria"
+     },
+     "params": {
+      "cols": 120,
+      "rows": 32
+     },
+     "window": 262144,
+     "record": true
+    }
+   }
+  },
+  {
+   "name": "stream_open_to_bridge",
+   "direction": "gateway_to_bridge",
+   "frame": {
+    "type": "stream_open",
+    "id": "0193f6a1-2b3c-7d4e-8f50-6172839405a6",
+    "data": {
+     "id": "0193f6a1-2b3c-7d4e-8f50-6172839405a6",
+     "kind": "terminal",
+     "params": {
+      "cols": 120,
+      "rows": 32
+     },
+     "window": 262144
+    }
+   }
+  },
+  {
+   "name": "stream_opened",
+   "direction": "bridge_to_gateway",
+   "frame": {
+    "type": "stream_opened",
+    "id": "0193f6a1-2b3c-7d4e-8f50-6172839405a6",
+    "data": {
+     "ok": true,
+     "window": 262144
+    }
+   }
+  },
+  {
+   "name": "stream_opened_refused",
+   "direction": "bridge_to_gateway",
+   "frame": {
+    "type": "stream_opened",
+    "id": "0193f6a1-2b3c-7d4e-8f50-6172839405a6",
+    "data": {
+     "ok": false,
+     "code": "feature_off",
+     "message": "the terminal is off on this computer"
+    }
+   }
+  },
+  {
+   "name": "stream_opened_limit",
+   "direction": "gateway_to_api",
+   "frame": {
+    "type": "stream_opened",
+    "id": "0193f6a1-2b3c-7d4e-8f50-6172839405a6",
+    "data": {
+     "ok": false,
+     "code": "limit",
+     "message": "the bridge has as many streams open as it may"
+    }
+   }
+  },
+  {
+   "name": "stream_opened_offline",
+   "direction": "gateway_to_api",
+   "frame": {
+    "type": "stream_opened",
+    "id": "0193f6a1-2b3c-7d4e-8f50-6172839405a6",
+    "error": {
+     "code": "offline",
+     "message": "the bridge is not connected"
+    }
+   }
+  },
+  {
+   "name": "stream_opened_timeout",
+   "direction": "gateway_to_api",
+   "frame": {
+    "type": "stream_opened",
+    "id": "0193f6a1-2b3c-7d4e-8f50-6172839405a6",
+    "error": {
+     "code": "timeout",
+     "message": "the bridge did not answer in time"
+    }
+   }
+  },
+  {
+   "name": "stream_ack",
+   "direction": "bridge_to_gateway",
+   "frame": {
+    "type": "stream_ack",
+    "id": "0193f6a1-2b3c-7d4e-8f50-6172839405a6",
+    "data": {
+     "bytes": 65536
+    }
+   }
+  },
+  {
+   "name": "stream_ack_reset",
+   "direction": "api_to_gateway",
+   "frame": {
+    "type": "stream_ack",
+    "id": "0193f6a1-2b3c-7d4e-8f50-6172839405a6",
+    "data": {
+     "bytes": 0,
+     "reset": true
+    }
+   }
+  },
+  {
+   "name": "stream_resize",
+   "direction": "api_to_gateway",
+   "frame": {
+    "type": "stream_resize",
+    "id": "0193f6a1-2b3c-7d4e-8f50-6172839405a6",
+    "data": {
+     "cols": 100,
+     "rows": 40
+    }
+   }
+  },
+  {
+   "name": "stream_info",
+   "direction": "bridge_to_gateway",
+   "frame": {
+    "type": "stream_info",
+    "id": "0193f6a1-2b3c-7d4e-8f50-6172839405a6",
+    "data": {
+     "pid": 4242
+    }
+   }
+  },
+  {
+   "name": "stream_close_from_api",
+   "direction": "api_to_gateway",
+   "frame": {
+    "type": "stream_close",
+    "id": "0193f6a1-2b3c-7d4e-8f50-6172839405a6",
+    "data": {
+     "code": "done"
+    }
+   }
+  },
+  {
+   "name": "stream_close_from_bridge",
+   "direction": "bridge_to_gateway",
+   "frame": {
+    "type": "stream_close",
+    "id": "0193f6a1-2b3c-7d4e-8f50-6172839405a6",
+    "data": {
+     "code": "exit",
+     "exit_code": 0,
+     "bytes_in": 2048,
+     "bytes_out": 1048576
+    }
+   }
+  },
+  {
+   "name": "stream_close_flow",
+   "direction": "gateway_to_api",
+   "frame": {
+    "type": "stream_close",
+    "id": "0193f6a1-2b3c-7d4e-8f50-6172839405a6",
+    "data": {
+     "code": "flow",
+     "message": "more data arrived than there was room for"
+    }
+   }
+  },
+  {
+   "name": "stream_close_gone",
+   "direction": "gateway_to_api",
+   "frame": {
+    "type": "stream_close",
+    "id": "0193f6a1-2b3c-7d4e-8f50-6172839405a6",
+    "data": {
+     "code": "gone",
+     "message": "the bridge disconnected"
+    }
+   }
+  },
+  {
+   "name": "goaway",
+   "direction": "gateway_to_bridge",
+   "frame": {
+    "type": "goaway",
+    "data": {
+     "reconnect_in_ms": 1200
+    }
+   }
+  }
+ ],
+ "binary": [
+  {
+   "name": "data_small",
+   "stream": "0193f6a1-2b3c-7d4e-8f50-6172839405a6",
+   "seq": 0,
+   "payload_hex": "68656c6c6f0a",
+   "frame_hex": "010193f6a12b3c7d4e8f506172839405a6000000000000000068656c6c6f0a"
+  },
+  {
+   "name": "data_seq",
+   "stream": "0193f6a1-2b3c-7d4e-8f50-6172839405a6",
+   "seq": 258,
+   "payload_hex": "00ff",
+   "frame_hex": "010193f6a12b3c7d4e8f506172839405a6000000000000010200ff"
+  },
+  {
+   "name": "data_empty",
+   "stream": "0193f6a1-2b3c-7d4e-8f50-6172839405a6",
+   "seq": 7,
+   "payload_hex": "",
+   "frame_hex": "010193f6a12b3c7d4e8f506172839405a60000000000000007"
+  }
+ ],
+ "bad_binary": [
+  {
+   "name": "wrong_kind",
+   "frame_hex": "020193f6a12b3c7d4e8f506172839405a60000000000000000"
+  },
+  {
+   "name": "short",
+   "frame_hex": "010193f6a12b3c7d4e8f506172839405a600000000"
+  },
+  {
+   "name": "too_large",
+   "frame_hex_prefix": "010193f6a12b3c7d4e8f506172839405a60000000000000000",
+   "payload_bytes": 32769
+  }
+ ],
+ "bad_text": [
+  "",
+  "[]",
+  "null",
+  "{\"id\":\"x\"}",
+  "{\"type\":1}",
+  "not json"
+ ]
+}

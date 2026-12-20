@@ -5,21 +5,21 @@ what its features allow there: today, syncing the folders chosen on it to Files,
 serving their files on the LAN, saying what the computer is and how it is doing,
 measuring its way to ViaVeritas, telling what happens to it, updating itself to
 signed releases, and running terminals and commands from ViaVeritas when the
-computer allows them. It heartbeats so ViaVeritas knows it's
-online, installs as a system service and keeps running across reboots. Syncing
+computer allows them. It keeps a connection to ViaVeritas's gateway and
+heartbeats on it so ViaVeritas knows it's online, installs as a system service and keeps running across reboots. Syncing
 a folder is optional.
 
 ## What it does
 
 - **Watches** the folders it syncs and, every scan interval (default 15s), diffs them
-  against an on-disk index (`index.txt`) — detecting creates, edits, deletes and
+  against an on-disk index (`index.txt`), detecting creates, edits, deletes and
   renames.
 - **Syncs** that diff to the ViaVeritas API.
 - **Serves** its files to the CRM over the LAN (`GET /files`, `/healthz`), on
   links the API signs.
-- **Takes changes** made in the CRM (move, rename, delete) from the API over a
-  socket it keeps open, and carries them out on disk.
-- **Heartbeats** the API and picks up the TLS certificates it provisions.
+- **Takes changes** made in the CRM (move, rename, delete) from the API over the
+  connection it keeps open to the gateway, and carries them out on disk.
+- **Heartbeats** on that connection and picks up the TLS certificates the API provisions.
 - **Reports** what the computer is (inventory) and how it is doing (metrics), and
   runs speedtests to ViaVeritas when asked (see "Monitoring").
 - **Runs terminals and commands** opened from ViaVeritas, as who the computer
@@ -165,13 +165,13 @@ reports them with every heartbeat among its capabilities, with `updates` when it
 updates itself (no switch: see "Updates"). Telemetry is no switch either: it is
 always on.
 
-- **Two switches.** Each is switched on this computer (`features` in
+- Each feature has two switches: one on this computer (`features` in
   `config.json`; the dashboard's Features view or `bridge features
-  enable|disable <feature>`) and in ViaVeritas (`portal_features`, as the
-  heartbeat's answer or a `features` socket event last said). It runs only while
+  enable|disable <feature>`) and one in ViaVeritas (`portal_features`, as the
+  heartbeat's answer or a `features` send last said). It runs only while
   both allow it: switched off here, ViaVeritas can't turn it on.
-- **Starting off here**: `inventory_personal` (who is signed in) and the remote
-  ones; the rest start on.
+- `inventory_personal` (who is signed in) and the remote ones start off here;
+  the rest start on.
 - **The remote ones** (logs, terminal, proxy, files_remote, ai_sessions) have someone act on the
   computer from ViaVeritas: they start off here, and `bridge pause` stops them
   all at once, whatever the switches say, until `bridge resume`.
@@ -188,8 +188,8 @@ local dashboard in the browser, served on `127.0.0.1` to that browser alone: a s
 then what it is doing (the service, files in sync, ViaVeritas's last answer,
 free space, version, secure address, what needs looking at), its folders (add,
 rename and remove them, each with its files and free space) with a preview of
-the next sync, its connection and pairing (with its socket as the running
-service says), its features (both switches, pausing remote access, who terminals run as, what
+the next sync, its connection and pairing (with its connection to ViaVeritas as
+the running service says), its features (both switches, pausing remote access, who terminals run as, what
 the logs ViaVeritas may read, the AI sessions open (who armed each, why, since
 and until when) and what else ViaVeritas has open on the computer, each with
 End), the live log (searched, filtered
@@ -229,7 +229,7 @@ overrides the config location for any command.
 | `setup` | Open the guided web wizard. |
 | `restart` | Stop the service and start it again. |
 | `uninstall` | Stop and remove the service (`config.json`, `index.txt`, `logs/` are kept). |
-| `status` | Print pairing, serving URLs, last heartbeat and config paths. |
+| `status` | Print pairing, the gateway it connects to, serving URLs, last heartbeat and config paths. |
 | `preview` | Show what the next sync would upload, without contacting the API. |
 | `resync` | Clear the sync index so every file re-sends on the next scan. |
 | `logs [-n N] [--follow]` | Stream the service log (Ctrl+C to stop). |
@@ -261,12 +261,41 @@ a certificate the API serves HTTPS at `https://<lan-ip-dashed>.<subdomain>.<tls_
 which public DNS (opendns) resolves to the LAN IP. Until it has one, it serves
 plain HTTP with `/healthz` alone: downloads need the certificate.
 
+## The connection to ViaVeritas
+
+While it is paired, the bridge keeps one WebSocket to bridge-gateway at the
+`gateway_url` the claim answered (`internal/gateway`), speaking
+`viaveritas-bridge.4` as the gateway's `PROTOCOL.md` sets it out: it signs in
+with its client id and secret, says `hello` (protocol, version, system,
+capabilities), and the gateway's `welcome` may name a new `gateway_url` and
+heartbeat interval, which it keeps. Everything else in this file that goes to
+or comes from ViaVeritas goes over it:
+
+- The heartbeat goes right after the welcome, then every 30 seconds, and sooner
+  (at most every 5 seconds) when something it reports changed. A `retry`
+  answer waits the `after_ms` it names.
+- Reports (`internal/outbox`) carry events, inventory, posture and metrics, in
+  that order, each with an id that stays the same until the gateway acks it
+  (`ok`, `dropped`, or `retry` after `after_ms`); at most 16 reports or 4 MiB
+  wait for their ack, and what isn't acked in a minute, or on a new
+  connection, is sent again as it was. Each connection sends the newest
+  inventory and every posture kind again.
+- Asks go both ways (`ask`, answered with `answer`), and so do sends (no answer).
+- Streams are opened, acked, resized and closed in text frames, their bytes in
+  binary frames (see "Streams").
+
+It connects again after 1 s, doubling to 30 s while connections keep ending
+within a minute; after the wait a `goaway` names (no backoff), at once when the
+gateway's pod went away (close 1001), and after five minutes when its
+credentials are refused (HTTP 401 or close 4401, as a deleted bridge is). Nothing
+heard for a minute (the gateway pings every 25 s) ends the connection. A bridge
+paired before the claim named a `gateway_url` goes on syncing, connects to
+nothing, and `bridge status` and the dashboard say to pair it again.
+
 ## Changes from the CRM
 
-The bridge keeps a Socket.IO connection to the API's `/bridges` namespace while
-it is paired, announcing itself with `health` on connecting and every 30 s. When
-a member moves, renames or deletes the bridge's files in the CRM, the API checks
-their access and sends a `command`, which the bridge acknowledges with the
+When a member moves, renames or deletes the bridge's files in the CRM, the API
+checks their access and asks a `command`, which the bridge answers with the
 outcome of each item:
 
 ```json
@@ -275,9 +304,6 @@ outcome of each item:
 → {"items": [{"path": "/Scans", "ok": true}]}
 ```
 
-The socket is checked once, as it connects: a refusal (`unauthorized`, a
-deleted bridge) waits five minutes before trying again, anything else 5 to 30 s.
-
 Paths are as Files has them, under the synced folder's name. Nothing is overwritten (`exists`), a
 missing source is `not_found`, a path outside the synced folders `invalid`, and any
 other failure `failed` with the reason. Deleting removes files only; `prune`
@@ -285,40 +311,41 @@ then removes the folders left empty, deepest first, so a folder still holding a
 hidden or unsynced file stays. Commands wait for a running scan and update
 `index.txt` alone: the scan that follows at once finds the change and syncs it,
 so Files catches up even when the API never got the answer. One resent with the
-same `id` is answered from memory rather than run twice. A move under a name that
+same `id` gets the answer kept from the first time, and runs once. A move under a name that
 starts with a dot is refused while hidden files aren't synced (`--include-hidden`).
 
 ## Monitoring
 
-Everything here travels over the socket to ViaVeritas, never the LAN, and only
-while its feature runs.
+Everything here travels over the connection to ViaVeritas (as reports, except
+the speedtest), never the LAN, and only while its feature runs.
 
 - **Inventory** (`internal/inventory`, gopsutil): the computer (name, model,
   serial, system and build, kernel, virtualization, time zone, boot time), its
   processor, memory, disks (on macOS only `/` and what is under `/Volumes`) and
   network (interfaces with an address that isn't link-local, MACs, gateway,
-  DNS), plus who is signed in with `inventory_personal`. Sent as `inventory
-  {hash, inventory}` when the socket connects and whenever the hash changes; it
-  looks every hour and whenever a switch changes.
+  DNS), plus who is signed in with `inventory_personal`. Reported as `inventory
+  {hash, inventory}` on each connection and whenever the hash changes; it
+  looks every hour and whenever a switch changes. Only the newest waits.
 - **Metrics** (`internal/metrics`): a sample every 30 seconds (processor, load,
   memory, swap, each disk's use and free space, disk and network rates per
-  device, the warmest sensor), each sent at once as `metrics {samples}` (240 at
-  most a message). While the socket is down they wait in memory, a day's worth
-  at most, and go once it is back. `live {seconds}` from the API asks for a
+  device, the warmest sensor), each reported at once as `metrics {samples}` (240 at
+  most a report, oldest first). Until they are acked they wait in memory, a day's worth
+  at most, and go once the connection is back. Switching metrics off drops them. `live {seconds}` from the API asks for a
   sample every two seconds for that long, sent the same way: ViaVeritas keeps
   every sample with its time and shows the newest to whoever watches; the
   portal asks again while someone does.
 - **Speedtest** (`internal/speedtest`): `speedtest {token, seconds, max_bytes,
-  streams}` from the API runs one (one at a time): ten round trips to
-  `GET /bridges/speedtest/ping`, then four parallel transfers down
-  (`GET /bridges/speedtest/download?bytes=`) and up
-  (`POST /bridges/speedtest/upload`), each for a few seconds and at most 25 MB,
+  streams}` from the API runs one (one at a time) against the gateway, at the
+  https form of its `gateway_url`: ten round trips to
+  `GET /v1/speedtest/ping`, then four parallel transfers down
+  (`GET /v1/speedtest/download?bytes=`) and up
+  (`POST /v1/speedtest/upload`), each for a few seconds and at most 25 MB,
   answered with latency, jitter and both rates. The token is good for that one
   test.
 - **Posture** (`internal/posture`): the computer's state beyond its inventory,
   under the `inventory` switch. Each kind is collected on its own cadence and
-  sent as `posture {kind, hash, collected_at, data}` when its hash differs from
-  the last one sent (all of them again when the socket connects). The first
+  reported as `posture {kind, hash, collected_at, data}` when its hash differs from
+  the last one sent (all of them again on each connection); only each kind's newest waits. The first
   round starts 30 seconds after the bridge does, a kind every 20 seconds.
   Nothing is fetched from the network: every part reads files or runs a local
   command with a timeout (20 s, software 60 s), and a missing tool leaves its
@@ -356,7 +383,7 @@ while its feature runs.
   which it answers `timeout`. `agent.health` always runs; the others need
   `inventory` (`feature_off` otherwise).
   - `agent.health`: version, protocol, system, when the bridge started, since
-    when the socket is connected and how often it reconnected, `run_as`, every
+    when the connection is up and how often it reconnected, `run_as`, every
     feature's effective switch, an update under way, and the metrics and
     telemetry waiting to be sent.
   - `inventory.collect`: collects the inventory now and sends it when its hash
@@ -386,9 +413,9 @@ offers it the latest one when asked for it now (never in the heartbeat's answer)
 
 1. ViaVeritas offers the latest release that suits this computer: in the
    heartbeat's answer (`update`, kept and shown, never installed by itself), or
-   in an `update` socket event when someone asks for it now (answered at once:
+   in an `update` ask when someone asks for it now (answered at once:
    `{ok}` or `{ok: false, code, message}`).
-2. **When**: only when someone asks, in ViaVeritas or here (the dashboard,
+2. It updates only when someone asks, in ViaVeritas or here (the dashboard,
    `bridge updates now`). Nothing updates by itself.
 3. It downloads the checksums, the signature and the archive, over https from
    the release host alone (`github.com`, `*.githubusercontent.com`, redirects
@@ -398,8 +425,8 @@ offers it the latest one when asked for it now (never in the heartbeat's answer)
 4. It renames the running program to `bridge.previous` (`bridge.previous.exe`),
    puts the new one in its place, and ends with code 3 so the service manager
    starts it again (Windows, launchd and systemd all do).
-5. The new version has two minutes to reach ViaVeritas (a heartbeat or the
-   socket), and two starts: past either, `bridge.previous` goes back and starts,
+5. The new version has two minutes to reach ViaVeritas (the gateway's welcome),
+   and two starts: past either, `bridge.previous` goes back and starts,
    if it is still the program the update set aside (its SHA-256 is kept in
    `update-state.json`, which is read only while it is an administrator's).
 
@@ -476,7 +503,7 @@ bridge and an AI assistant the member connected over MCP works in it.
   (see "Terminals and commands": the same account, environment and refusal while
   nobody is signed in), 120 by 40 until resized. `window_seconds` and
   `max_output_bytes` are what remains of the session's: the API opens the shell
-  again for the same session when its host or the socket was lost. The bridge
+  again for the same session when its host or the connection was lost. The bridge
   checks the params (`invalid`: a window of four hours at most, an idle time of a
   minute at least, an output budget of 32 MiB at most, who armed it 255
   characters and the reason 500, neither with control characters) and closes the
@@ -574,7 +601,7 @@ what is open. What is dialled is the address the name resolved to here.
 
 ## Files on the computer
 
-`internal/fileops` and `internal/remotefiles`, socket events `files` and
+`internal/fileops` and `internal/remotefiles`, asks `files` and
 `transfer` (protocol 3, `internal/protocol`), behind the remote feature
 `files_remote` (off here until switched on, and held by `bridge pause`). While it
 runs, ViaVeritas can work on this computer's files: look at a path (`stat`), list
@@ -624,8 +651,8 @@ browser.
   (`unavailable` otherwise); two at most per file browser (`limit`), and they end
   with it. It goes on its own WebRTC data channel only (see "Direct sessions and
   recording"): it waits 15 seconds for the channel (`no_channel`), ends when the
-  channel does (`channel_lost`, nothing sent again on the socket), and data for
-  it on the socket ends it (`flow`). `file_get` sends the file's bytes (a regular
+  channel does (`channel_lost`, nothing sent again through the gateway), and data for
+  it through the gateway ends it (`flow`). `file_get` sends the file's bytes (a regular
   file, never a link: `file-symlink`, a folder `file-denied`), waits up to 10
   seconds for the browser to ack them all, and closes `done`, or `file-changed`
   when the file's size moved while it was read. `file_put` takes exactly `size`
@@ -698,8 +725,9 @@ browser.
 ## Telemetry
 
 `internal/telemetry`. What happens to the bridge itself is kept as events in
-`events.jsonl` (200 at most) until ViaVeritas acknowledges them: `events
-{items}` on the socket, answered `{stored}`. Kinds: `started` (with how the run
+`events.jsonl` (200 at most) until ViaVeritas acknowledges them: an `events
+{items}` report of 50 at most, one waiting for its ack at a time, forgotten once
+acked `ok` or `dropped`. Kinds: `started` (with how the run
 before ended: `clean`, `crash`, or `unclean` when it stopped without saying so),
 `stopped`, `crashed` (the Go runtime's trace, from `crash.log` through
 `debug.SetCrashOutput`, with this computer's paths taken out), and
@@ -727,14 +755,14 @@ servers named in the heartbeat's answer (`ice_servers`) see of it; never TURN.
 A channel that hasn't opened within 10 seconds is given up. Once open, the
 stream's data and acks move onto it: a binary message is one piece of data (its
 `seq`, 4 bytes big-endian, then at most 32 KiB), a text message an ack
-(`{"t":"ack","bytes":N}`). Opening, closing and resizing stay on the socket. On
+(`{"t":"ack","bytes":N}`). Opening, closing and resizing stay on the gateway. On
 a stream that goes direct, an ack counts every byte read since it opened, on
 either path, so the newest wins; `reset` makes what it names count as all read
 so far. Each side keeps what it sent until it is acked, and when the channel
-closes or fails, sends it again on the socket with its newest ack; pieces from
+closes or fails, sends it again through the gateway with its newest ack; pieces from
 both paths are read in `seq` order, once each. A stream ending while its channel
-is open sends what wasn't acked on the socket before its close. The stream still
-ends with the socket, and its peer connection with it. For a member who joins
+is open sends what wasn't acked through the gateway before its close. The stream still
+ends with the connection, and its peer connection with it. For a member who joins
 again, ViaVeritas asks `stream_tail {id}`, answered `{ok, seq, d}`: the newest
 64 KiB of the stream's output (base64) and the `seq` after it.
 
@@ -746,8 +774,9 @@ presigned URLs (`recording_urls {session_id, from_seq, count}`, 16 at most),
 PUTs each chunk there (`Content-Type: application/gzip`, through the proxy
 settings as transfers do, never following a redirect), then says so with
 `recording_chunk {session_id, seq, bytes, sha256}` (bytes of output, SHA-256 of
-the gzip). A chunk that couldn't go waits for the socket, also after its session
-ended or the bridge restarted; a refused one is tried again a few minutes later.
+the gzip). A chunk that couldn't go waits for the connection, also after its session
+ended or the bridge restarted; a refused one (`invalid`) is tried again five
+minutes later, and one answered `retry` after the `after_ms` it names.
 The spool keeps 64 MiB and 24 hours at most, the oldest dropped first.
 When ViaVeritas answers `recording_stopped` (the session or the organization
 is past what may be recorded), the bridge drops that session's chunks and
@@ -757,19 +786,20 @@ the spool can't be kept.
 ## Streams
 
 What goes on for a while (a connection test, a terminal, a command's output, a
-connection into the network, a log read live) is a stream on the same socket
-(`internal/streams`). The API opens one with `stream_open {id, kind, user,
-params, window, p2p, record}`, acked `{ok, window}` or `{ok: false, code, message}`; both
-sides then send `stream_data {id, seq, d}` (base64, at most 32 KiB, numbered in
-order: the bridge reorders what comes early), grant room with `stream_ack {id,
-bytes}` (256 KiB at most unanswered, whatever `window` asks; `reset` frees it
-all), and end it with `stream_close {id, code, message, bytes_in, bytes_out}`.
+connection into the network, a log read live) is a stream on the same
+connection (`internal/streams`). The API opens one with `stream_open {kind, user,
+params, window, p2p, record}` under the stream's UUID, answered `stream_opened
+{ok, window}` or `{ok: false, code, message}`; both sides then send its bytes in
+binary frames (kind `0x01`, the stream's 16-byte UUID, an 8-byte big-endian
+`seq`, then at most 32 KiB, numbered in order: the bridge reorders what comes
+early), grant room with `stream_ack {bytes}` (256 KiB at most unanswered, whatever `window` asks; `reset` frees it
+all), and end it with `stream_close {code, message, bytes_in, bytes_out}`.
 When ViaVeritas closes a stream, the bridge sends its own `stream_close` back
 once the stream's handler is done, with ViaVeritas's code and the stream's
 `bytes_in` and `bytes_out`; a close for a stream it no longer has gets no answer. A chunk over 32 KiB, or data past the
 window (what came early counts), closes the stream (`flow`). A kind whose feature doesn't run is refused
 (`feature_off`, `paused`), at most 8 are open at once, and they all end with the
-socket. Control messages (pongs, answers, acks) always go ahead of stream data.
+connection. Control frames (answers, acks, the heartbeat) always go ahead of stream data.
 The running service lists them for the dashboard and the CLI through
 `control.json` in its folder: a loopback port and a token only administrators
 can read.
@@ -815,7 +845,7 @@ in the log. The log folder must be writable by administrators alone
 (`--log-dir`); the log itself is readable by everyone and holds no secrets,
 pairing codes or command lines.
 
-Synced folders should be `0755` — don't
+Synced folders should be `0755`: don't
 `chmod 700` it or the file API can't list it. The service writes uploaded files
 `0644` (new dirs `0755`) and never changes the ownership or mode of files already
 in the synced folders.

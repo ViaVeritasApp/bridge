@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -283,6 +284,40 @@ func TestRecordingStopped(t *testing.T) {
 	defer api.mu.Unlock()
 	if len(api.puts) != 0 || len(api.chunks) != 0 {
 		t.Fatalf("uploaded %d, said %d", len(api.puts), len(api.chunks))
+	}
+}
+
+// An ask the gateway answered retry waits as long as it said; one it refused
+// (invalid) waits as a refusal does; one with no answer, as before.
+func TestGatewayAnswersWait(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want time.Duration
+	}{
+		{&protocol.AnswerError{Code: protocol.ErrRetry, After: 7 * time.Second}, 7 * time.Second},
+		{&protocol.AnswerError{Code: protocol.ErrInvalid}, refusedFor},
+		{errors.New("recording_urls: no answer in 15s"), retryIn},
+	} {
+		sp := open(t, t.TempDir())
+		sp.chunkBytes = 4
+		at := time.Now()
+		sp.now = func() time.Time { return at }
+		sp.Start("s").Write([]byte("abcd"))
+		ask := func(context.Context, string, any, time.Duration) (json.RawMessage, error) { return nil, c.err }
+		runUntil(t, sp, ask, func() bool {
+			sp.mu.Lock()
+			defer sp.mu.Unlock()
+			return !sp.retryAt["s"].IsZero()
+		})
+		sp.mu.Lock()
+		got := sp.retryAt["s"].Sub(at)
+		sp.mu.Unlock()
+		if got != c.want {
+			t.Errorf("%v: waits %s, want %s", c.err, got, c.want)
+		}
+		if len(sp.seqs("s")) != 1 {
+			t.Errorf("%v: the chunk wasn't kept", c.err)
+		}
 	}
 }
 

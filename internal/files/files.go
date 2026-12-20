@@ -3,8 +3,8 @@
 //
 //	GET /files?path&expires&user_id&sig[&download=1]   HMAC-signed URL from the API
 //
-// Changes (moves, renames, deletes) never come over HTTP: the API sends them on
-// the bridge's socket, after checking the member's access (internal/commands).
+// Changes (moves, renames, deletes) never come over HTTP: the API asks for them
+// through the gateway, after checking the member's access (internal/commands).
 //
 // Path safety: every path goes through Open, which takes only paths as Files
 // writes them and reaches the file through its folder's root (os.Root), so no

@@ -1,9 +1,9 @@
 // Package metrics samples how the computer is doing: processor, load,
 // memory, disks and network, every Interval while the metrics feature runs,
 // and every LiveInterval while someone in ViaVeritas watches. Each sample is
-// sent at once and kept there with its time; samples wait here while the
-// socket is down (24 hours of them at most, the oldest dropped first), so a
-// socket that drops loses nothing it gets back to.
+// reported at once and kept there with its time; samples wait in the outbox
+// until they are acked (24 hours of them at most, the oldest dropped first),
+// so a connection that drops loses nothing it gets back to.
 package metrics
 
 import (
@@ -30,7 +30,7 @@ const (
 	LiveInterval = 2 * time.Second
 	// Keep is how many samples wait at most: 24 hours of them.
 	Keep = int(24 * time.Hour / Interval)
-	// Batch is the most samples one message carries, well under the socket's 1 MB.
+	// Batch is the most samples one report carries, well under the gateway's 1 MiB frame.
 	Batch = 240
 )
 

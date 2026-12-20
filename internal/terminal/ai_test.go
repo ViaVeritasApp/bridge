@@ -330,8 +330,7 @@ func TestTheScreenSaysOncePerSession(t *testing.T) {
 		!strings.Contains(got, "armed by Anna Smith: Fix the printer queue. Until ") {
 		t.Fatalf("notice %q", got)
 	}
-	raw, _ := json.Marshal(map[string]string{"id": "n1", "code": "rehost"})
-	reg.Close(raw)
+	reg.Close("n1", json.RawMessage(`{"code":"rehost"}`))
 	awaitGone(t, reg, "n1")
 
 	// ViaVeritas opens the same session's shell again: nothing new is said.

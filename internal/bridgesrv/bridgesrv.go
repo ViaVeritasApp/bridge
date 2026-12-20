@@ -2,7 +2,7 @@
 // a file on an HMAC-signed URL the API issued, plus /healthz. Files are served
 // only over HTTPS, once the bridge has its certificate: before that it answers
 // /healthz alone. Nothing here changes the data root; the API's commands
-// arrive on the socket instead.
+// arrive through the gateway instead.
 package bridgesrv
 
 import (

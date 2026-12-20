@@ -1,10 +1,10 @@
-// Package commands carries out the changes the API sends on the bridge's
-// socket: moving, renaming and deleting what it synced. The API has checked the
+// Package commands carries out the changes the API asks for through the
+// gateway: moving, renaming and deleting what it synced. The API has checked the
 // member's access to every file first; here each path must be one the scan
 // synced, everything is done through its synced folder's root (so no link
 // leads out of it) and nothing is overwritten. index.txt is left as it was: the scan that
 // follows at once finds the change and syncs it, so Files catches up even when
-// the API never got the answer (it gave up waiting, or the socket dropped).
+// the API never got the answer (it gave up waiting, or the connection dropped).
 // When it did get it and changed Files already, that sync changes nothing.
 package commands
 
@@ -64,7 +64,7 @@ const (
 	errFailed   = "failed"
 )
 
-// A command the API resends (its socket dropped before the answer arrived) is
+// A command the API resends (the connection dropped before the answer arrived) is
 // answered as before rather than run twice.
 var done = struct {
 	mu      sync.Mutex
@@ -75,7 +75,7 @@ var done = struct {
 const remember = 64
 
 // A message goes back with each item that failed; long ones are cut, so a
-// batch's answer stays well under the socket's message limit.
+// batch's answer stays well under the gateway's frame limit.
 const maxMessage = 200
 
 // Run carries out cmd and answers what happened to each item.

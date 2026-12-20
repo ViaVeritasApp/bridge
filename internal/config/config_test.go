@@ -77,3 +77,30 @@ func TestStateLivesInTheInstallation(t *testing.T) {
 		t.Errorf("logs in %q", got)
 	}
 }
+
+func TestGatewayURL(t *testing.T) {
+	for raw, want := range map[string]string{
+		"wss://bridges-dev.viaveritas.app":       "wss://bridges-dev.viaveritas.app",
+		" wss://bridges.viaveritas.app/ ":        "wss://bridges.viaveritas.app",
+		"ws://localhost:8080":                    "ws://localhost:8080",
+		"https://bridges.viaveritas.app":         "",
+		"wss://":                                 "",
+		"wss://user:pass@bridges.viaveritas.app": "",
+		"wss://bridges.viaveritas.app/?a=b":      "",
+		"":                                       "",
+	} {
+		got, ok := CleanGatewayURL(raw)
+		if got != want || ok != (want != "") {
+			t.Errorf("CleanGatewayURL(%q) = %q, %v", raw, got, ok)
+		}
+	}
+	if got := GatewayHTTPS("wss://bridges-dev.viaveritas.app"); got != "https://bridges-dev.viaveritas.app" {
+		t.Errorf("https form %q", got)
+	}
+	if got := GatewayHTTPS("ws://localhost:8080"); got != "http://localhost:8080" {
+		t.Errorf("http form %q", got)
+	}
+	if got := GatewayHTTPS("ftp://x"); got != "" {
+		t.Errorf("ftp form %q", got)
+	}
+}

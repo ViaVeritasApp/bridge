@@ -58,12 +58,13 @@ func Capabilities() []string {
 	return append(out, CapabilityUpdates, CapabilityP2P, CapabilityRecording)
 }
 
-// Protocol is the version of what the bridge and ViaVeritas say over the socket:
+// Protocol is the version of what the bridge and ViaVeritas say to each other:
 // 2 added streams (stream_open, stream_data…) and the feature switches; 3 added
 // posture, file operations, transfers, diagnostics, WebRTC signalling and
-// recording by the bridge (internal/protocol). What a version handles of them is
-// still what its capabilities say.
-const Protocol = 3
+// recording by the bridge (internal/protocol); 4 moved all of it from the API's
+// socket to bridge-gateway, with the heartbeat and acked reports. What a
+// version handles of them is still what its capabilities say.
+const Protocol = 4
 
 // Remote reports whether the feature has someone act on this computer from
 // ViaVeritas (a terminal or a command, a request into the network, its logs,

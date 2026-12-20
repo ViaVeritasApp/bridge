@@ -1,18 +1,16 @@
-// Package heartbeat tells ViaVeritas how the bridge stands, every Interval and
-// whenever something it reports changes (Nudge): its addresses, version,
-// folders, the last sync's outcome, this computer's feature switches and how
-// it updates. The answer brings ViaVeritas's switches, the key that checks
-// download links, the certificate for the secure address, and the release to
-// update to when there is a newer one.
+// Package heartbeat is what the bridge tells ViaVeritas of how it stands, on
+// its connection to the gateway every Interval and whenever something it
+// reports changes (Nudge): its addresses, version, folders, the last sync's
+// outcome, this computer's feature switches and how it updates. The answer
+// brings ViaVeritas's switches, the key that checks download links, the
+// certificate for the secure address, and the release to update to when there
+// is a newer one.
 package heartbeat
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
-	"net/http"
 	"os"
 	"runtime"
 	"slices"
@@ -30,8 +28,9 @@ import (
 	"bridge/internal/watch"
 )
 
-// Interval is how often the service heartbeats when nothing changes, and
-// MinGap the least time between two when nudges ask for them sooner.
+// Interval is how often the service heartbeats when nothing changes and the
+// gateway named no other, and MinGap the least time between two when nudges
+// ask for them sooner.
 const (
 	Interval = 30 * time.Second
 	MinGap   = 5 * time.Second
@@ -117,7 +116,7 @@ func SyncResult() error {
 	return syncErr
 }
 
-// Nudge asks for a heartbeat now rather than at the next interval.
+// Nudge asks for a heartbeat now, ahead of the next interval.
 func Nudge() {
 	select {
 	case nudges <- struct{}{}:
@@ -128,12 +127,12 @@ func Nudge() {
 // Nudged fires after Nudge.
 func Nudged() <-chan struct{} { return nudges }
 
-// Pace waits until the heartbeat after the one sent at sent is due: Interval
+// Pace waits until the heartbeat after the one sent at sent is due: every
 // later, or on a Nudge but no sooner than MinGap after sent. When ViaVeritas
 // asked to wait, it waits that long whatever nudges come. It reports false once
 // ctx ends.
-func Pace(ctx context.Context, sent time.Time, a Answer) bool {
-	wait, nudged := Interval, Nudged()
+func Pace(ctx context.Context, sent time.Time, a Answer, every time.Duration) bool {
+	wait, nudged := every, Nudged()
 	if a.RetryAfter > 0 {
 		wait, nudged = a.RetryAfter, nil
 	}
@@ -186,7 +185,7 @@ type beat struct {
 	OS       string       `json:"os,omitempty"`
 	Arch     string       `json:"arch,omitempty"`
 	Hostname string       `json:"hostname,omitempty"`
-	// What the socket speaks (config.Protocol), this computer's switch for every
+	// What the bridge speaks (config.Protocol), this computer's switch for every
 	// feature, whether remote access is paused, and what this version can do.
 	Protocol     int                     `json:"protocol"`
 	Features     map[config.Feature]bool `json:"features"`
@@ -201,12 +200,10 @@ type beat struct {
 	LogSources []config.LogSource `json:"log_sources"`
 }
 
-// beatResp is the heartbeat response. The server fills the TLS fields only when
-// our CurrentTlsFingerprint differs; otherwise it returns just {"success":true}.
-// tls_domain rides along with cert pushes so a zone rotation reaches the bridge
-// without a re-pair.
+// beatResp is heartbeat_answer's data. The TLS fields come only when
+// CurrentTlsFingerprint differs from ViaVeritas's; tls_domain rides along with
+// cert pushes so a zone rotation reaches the bridge without a re-pair.
 type beatResp struct {
-	Success        bool     `json:"success"`
 	SigningKey     string   `json:"signing_key,omitempty"`
 	AllowedOrigin  []string `json:"allowed_origin,omitempty"`
 	Subdomain      string   `json:"subdomain,omitempty"`
@@ -226,30 +223,16 @@ type beatResp struct {
 
 // Answer is what a heartbeat brought back: OK once ViaVeritas took it, with
 // the release to update to when there is a newer one, or how long ViaVeritas
-// asked to wait before the next.
+// asked to wait before the next (an answer of `retry`).
 type Answer struct {
 	OK         bool
 	Update     *selfupdate.Offer
 	RetryAfter time.Duration
 }
 
-// SendNow sends a single heartbeat immediately after pairing so the API records
-// the bridge and provisions/pushes TLS on the spot, rather than waiting for the
-// first loop tick. Best effort — Send logs and swallows any failure.
-func SendNow(cfg config.Config) {
-	logx.Info("heartbeat", "sending initial heartbeat after pairing")
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	url := httpx.NormalizeURL(cfg.APIBaseURL, "/bridges/heartbeat")
-	_ = Send(ctx, cfg, httpx.Client(10*time.Second), url, nil)
-}
-
-// Send posts one heartbeat to url, run right after a file-sync attempt: syncErr
-// is that attempt's outcome (nil = success), forwarded so the API sees sync
-// status. cfg is reloaded so a `configure` edit or changed LAN IP is reflected.
-func Send(ctx context.Context, cfg config.Config, client *http.Client, url string, syncErr error) Answer {
-	// Reload so a `configure` edit or changed LAN IP is reflected; fall back to
-	// the caller's snapshot on error.
+// Body is the heartbeat for cfg as it is now on disk: a `configure` edit or a
+// changed LAN address shows at once.
+func Body(cfg config.Config) any {
 	live := config.LoadOr(cfg)
 	u := pair.GuessLANURLs(live)
 	b := beat{
@@ -271,6 +254,7 @@ func Send(ctx context.Context, cfg config.Config, client *http.Client, url strin
 	}
 	syncMu.Lock()
 	status := updateStatus
+	failed := syncErr
 	syncMu.Unlock()
 	if status != nil {
 		if st := status(); st.Phase != selfupdate.PhaseIdle {
@@ -297,87 +281,64 @@ func Send(ctx context.Context, cfg config.Config, client *http.Client, url strin
 	if host, err := os.Hostname(); err == nil {
 		b.Hostname = host
 	}
-	if syncErr != nil {
-		msg := syncErr.Error()
+	if failed != nil {
+		msg := failed.Error()
 		if len(msg) > 500 {
 			msg = msg[:500]
 		}
 		b.SyncError = msg
 		b.SyncErrorAt = time.Now().UTC().Format(time.RFC3339)
 	}
-	body, _ := json.Marshal(b)
-	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(body))
-	if err != nil {
-		logx.Warn("heartbeat", "request build failed: %v", err)
-		return Answer{}
-	}
-	req.Header.Set("Content-Type", "application/json")
-	httpx.SetAuth(req, httpx.Auth{ClientID: live.ClientID, ClientSecret: live.ClientSecret})
+	return b
+}
 
-	start := time.Now()
-	res, err := client.Do(req)
-	took := time.Since(start).Round(time.Millisecond)
-	if err != nil {
-		logx.Warn("heartbeat", "send failed: %v (took %s)", err, took)
-		return Answer{}
+// Apply takes heartbeat_answer's data for the heartbeat sent with cfg: the
+// STUN servers, then the certificate, the signing key, the allowed origins and
+// ViaVeritas's switches into the config, unless the bridge was paired again
+// since.
+func Apply(cfg config.Config, data json.RawMessage) Answer {
+	var r beatResp
+	if len(data) > maxAnswer {
+		logx.Warn("heartbeat", "the answer is over %d bytes; it is ignored", maxAnswer)
+	} else if err := json.Unmarshal(data, &r); err != nil {
+		logx.Warn("heartbeat", "the answer couldn't be read; it is ignored")
+		r = beatResp{}
 	}
-	defer res.Body.Close()
-	if res.StatusCode >= 200 && res.StatusCode < 300 {
-		logx.Debug("heartbeat", "ok (status=%d, took %s)", res.StatusCode, took)
-		// Drain + decode the body before further work so the connection can be
-		// reused and a malformed body never breaks the write below.
-		raw, _ := io.ReadAll(io.LimitReader(res.Body, maxAnswer+1))
-		var r beatResp
-		if len(raw) > maxAnswer {
-			logx.Warn("heartbeat", "the answer is over %d bytes; it is ignored", maxAnswer)
-		} else {
-			_ = json.Unmarshal(raw, &r) // tolerant: a non-JSON body just means "no cert this tick"
+	if len(r.ICEServers) > 0 {
+		if urls, ok := parseICEServers(r.ICEServers); ok {
+			iceMu.Lock()
+			iceServers = urls
+			iceMu.Unlock()
 		}
-		if len(r.ICEServers) > 0 {
-			if urls, ok := parseICEServers(r.ICEServers); ok {
-				iceMu.Lock()
-				iceServers = urls
-				iceMu.Unlock()
-			}
-		}
-		// Touch only what the answer carries, under the config's lock, so a
-		// field changed on disk meanwhile is never reverted. An answer to a
-		// bridge paired again since (another bridge, maybe another
-		// organization) is not this one's.
-		if _, uerr := config.Update(func(c *config.Config) error {
-			if c.BridgeID != live.BridgeID || c.ClientID != live.ClientID {
-				logx.Info("heartbeat", "the bridge was paired again while the heartbeat was out: its answer is left aside")
-				return config.ErrUnchanged
-			}
-			applyCertPush(c, r)
-			c.LastHeartbeatAt = time.Now().UTC().Format(time.RFC3339)
-			if r.SigningKey != "" && r.SigningKey != c.SigningKey {
-				c.SigningKey = r.SigningKey
-				logx.Ok("heartbeat", "received the key that checks download links")
-			}
-			if len(r.AllowedOrigin) > 0 && !slices.Equal(r.AllowedOrigin, c.AllowedOrigin) {
-				c.AllowedOrigin = r.AllowedOrigin
-				logx.Info("heartbeat", "allowed origins now %q", r.AllowedOrigin)
-			}
-			if r.PortalFeatures != nil {
-				if next, changed := c.WithPortalFeatures(r.PortalFeatures); changed {
-					*c = next
-					logx.Info("heartbeat", "ViaVeritas's feature switches changed")
-				}
-			}
-			return nil
-		}); uerr != nil {
-			logx.Warn("heartbeat", "could not persist the heartbeat's answer: %v", uerr)
-		}
-		return Answer{OK: true, Update: r.Update}
 	}
-	if res.StatusCode == http.StatusTooManyRequests {
-		wait := httpx.RetryAfter(res)
-		logx.Warn("heartbeat", "ViaVeritas asked to slow down (took %s): next heartbeat in %s", took, wait)
-		return Answer{RetryAfter: wait}
+	// Touch only what the answer carries, under the config's lock, so a field
+	// changed on disk meanwhile is never reverted.
+	if _, uerr := config.Update(func(c *config.Config) error {
+		if c.BridgeID != cfg.BridgeID || c.ClientID != cfg.ClientID {
+			logx.Info("heartbeat", "the bridge was paired again while the heartbeat was out: its answer is left aside")
+			return config.ErrUnchanged
+		}
+		applyCertPush(c, r)
+		c.LastHeartbeatAt = time.Now().UTC().Format(time.RFC3339)
+		if r.SigningKey != "" && r.SigningKey != c.SigningKey {
+			c.SigningKey = r.SigningKey
+			logx.Ok("heartbeat", "received the key that checks download links")
+		}
+		if len(r.AllowedOrigin) > 0 && !slices.Equal(r.AllowedOrigin, c.AllowedOrigin) {
+			c.AllowedOrigin = r.AllowedOrigin
+			logx.Info("heartbeat", "allowed origins now %q", r.AllowedOrigin)
+		}
+		if r.PortalFeatures != nil {
+			if next, changed := c.WithPortalFeatures(r.PortalFeatures); changed {
+				*c = next
+				logx.Info("heartbeat", "ViaVeritas's feature switches changed")
+			}
+		}
+		return nil
+	}); uerr != nil {
+		logx.Warn("heartbeat", "could not persist the heartbeat's answer: %v", uerr)
 	}
-	logx.Warn("heartbeat", "non-2xx response (status=%d, took %s)", res.StatusCode, took)
-	return Answer{}
+	return Answer{OK: true, Update: r.Update}
 }
 
 // maxAnswer bounds what is read of a heartbeat's answer.
@@ -385,7 +346,7 @@ const maxAnswer = 1 << 20
 
 // applyCertPush stores a renewed cert when the server returns one. The server
 // only sends one when our fingerprint differs, but tlsx.Store double-checks so a
-// corrupt/duplicate response is a no-op rather than a needless write + listener
+// corrupt/duplicate response is a no-op, with no needless write + listener
 // restart (bridgesrv relaunches on the cert.pem mtime change). A TLSDomain and
 // Subdomain shipped alongside go into c, so a zone rotation, or a bridge
 // paired before TLS was on, needs no re-pair.

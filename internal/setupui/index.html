@@ -638,7 +638,7 @@ const T={
     files_off_here:"Files are switched off on this computer, so its folders don't sync and their files can't be opened from ViaVeritas. Features switches them on again.",
     files_off_portal:"Files are switched off for this bridge in ViaVeritas, so its folders don't sync and their files can't be opened from there.",
     t_files_nofolder:"No folder synced", t_files_off:"Switched off",
-    f_socket:"Socket", f_socket_on:"Connected {ago}", f_socket_off:"Not connected", f_socket_refused:"Refused: pair it again",
+    f_socket:"Connection", f_socket_on:"Connected {ago}", f_socket_off:"Not connected", f_socket_refused:"Refused: pair it again",
     a_refused:"ViaVeritas refused this bridge's credentials: it was deleted there, or paired again elsewhere. Pair it again to reconnect.",
     a_refused_b:"Pair again",
     fe_h:"Features", fe_p:"What this bridge does on this computer. Each runs only while it is on here and in ViaVeritas: switched off here, ViaVeritas can't turn it on.",
@@ -705,7 +705,7 @@ const T={
     a_update_b:"Update to {new}",
     a_older:"This copy ({new}) is older than the installed bridge ({old}), which keeps running. Run {bin} instead, or delete this copy.",
     a_protected:"macOS keeps the service out of {dir}. Give the bridge Full Disk Access in System Settings › Privacy & Security › Full Disk Access: choose +, then {bin} (⌘⇧G lets you type the path), and restart it here.",
-    a_socket:"Changes made in ViaVeritas (moving, renaming, deleting its files) can't reach this bridge until it is paired again.",
+    a_socket:"Nothing from ViaVeritas reaches this bridge (changes to its files, terminals, checks, updates) until it is paired again.",
     a_socket_b:"Pair again",
     a_stopped:"The service is stopped: nothing syncs until it runs.",
     a_nocontact:"It hasn't reached ViaVeritas yet. Activity says why.",
@@ -801,7 +801,8 @@ const T={
     src_watch:"Scan",
     src_sync:"Sync",
     src_heartbeat:"Heartbeat",
-    src_apisocket:"Socket to ViaVeritas",
+    src_gateway:"Connection to ViaVeritas",
+    src_outbox:"Reports to ViaVeritas",
     src_commands:"Changes from ViaVeritas",
     src_bridgesrv:"File server",
     src_config:"Settings",
@@ -826,7 +827,7 @@ const T={
     files_off_here:"Τα Αρχεία είναι απενεργοποιημένα σε αυτόν τον υπολογιστή, οπότε οι φάκελοί του δεν συγχρονίζονται και τα αρχεία τους δεν ανοίγουν από τη ViaVeritas. Τα ενεργοποιείτε ξανά από τις Λειτουργίες.",
     files_off_portal:"Τα Αρχεία είναι απενεργοποιημένα για αυτό το bridge στη ViaVeritas, οπότε οι φάκελοί του δεν συγχρονίζονται και τα αρχεία τους δεν ανοίγουν από εκεί.",
     t_files_nofolder:"Κανένας φάκελος", t_files_off:"Απενεργοποιημένα",
-    f_socket:"Socket", f_socket_on:"Συνδεδεμένο {ago}", f_socket_off:"Μη συνδεδεμένο", f_socket_refused:"Απορρίφθηκε: συνδέστε το ξανά",
+    f_socket:"Σύνδεση", f_socket_on:"Συνδεδεμένο {ago}", f_socket_off:"Μη συνδεδεμένο", f_socket_refused:"Απορρίφθηκε: συνδέστε το ξανά",
     a_refused:"Η ViaVeritas απέρριψε τα διαπιστευτήρια αυτού του bridge: διαγράφηκε εκεί ή συνδέθηκε ξανά αλλού. Συνδέστε το ξανά για να επανασυνδεθεί.",
     a_refused_b:"Νέα σύνδεση",
     fe_h:"Λειτουργίες", fe_p:"Τι κάνει αυτό το bridge σε αυτόν τον υπολογιστή. Η καθεμία τρέχει μόνο όσο είναι ενεργή εδώ και στη ViaVeritas: απενεργοποιημένη εδώ, η ViaVeritas δεν μπορεί να την ενεργοποιήσει.",
@@ -893,7 +894,7 @@ const T={
     a_update_b:"Ενημέρωση στην {new}",
     a_older:"Αυτό το αντίγραφο ({new}) είναι παλαιότερο από το εγκατεστημένο bridge ({old}), που συνεχίζει να τρέχει. Ανοίξτε το {bin} ή διαγράψτε αυτό το αντίγραφο.",
     a_protected:"Το macOS κρατά την υπηρεσία έξω από το {dir}. Δώστε στο bridge Πλήρη πρόσβαση στον δίσκο από Ρυθμίσεις συστήματος › Απόρρητο και ασφάλεια › Πλήρης πρόσβαση στον δίσκο: επιλέξτε + και μετά {bin} (με ⌘⇧G γράφετε τη διαδρομή), και επανεκκινήστε το εδώ.",
-    a_socket:"Οι αλλαγές από τη ViaVeritas (μετακίνηση, μετονομασία, διαγραφή αρχείων του) δεν φτάνουν σε αυτό το bridge μέχρι να συνδεθεί ξανά.",
+    a_socket:"Τίποτα από τη ViaVeritas (αλλαγές στα αρχεία του, τερματικά, έλεγχοι, ενημερώσεις) δεν φτάνει σε αυτό το bridge μέχρι να συνδεθεί ξανά.",
     a_socket_b:"Νέα σύνδεση",
     a_stopped:"Η υπηρεσία είναι σταματημένη: τίποτα δεν συγχρονίζεται μέχρι να τρέξει.",
     a_nocontact:"Δεν έχει επικοινωνήσει ακόμη με τη ViaVeritas. Η Δραστηριότητα λέει γιατί.",
@@ -989,7 +990,8 @@ const T={
     src_watch:"Σάρωση",
     src_sync:"Συγχρονισμός",
     src_heartbeat:"Σήμα ζωής",
-    src_apisocket:"Σύνδεση με τη ViaVeritas",
+    src_gateway:"Σύνδεση με τη ViaVeritas",
+    src_outbox:"Αναφορές προς τη ViaVeritas",
     src_commands:"Αλλαγές από τη ViaVeritas",
     src_bridgesrv:"Διακομιστής αρχείων",
     src_config:"Ρυθμίσεις",
@@ -1290,7 +1292,7 @@ function renderConnection(){
   if(S.mdnsUrl)row(t('f_mdns'),link(S.mdnsUrl));
   row(t('f_tls'),S.tlsUrl?link(S.tlsUrl):t('t_secure_plain'));
   row(t('f_contact'),S.lastHeartbeatAt?ago(S.lastHeartbeatAt):t('t_contact_none'));
-  // The running service's word on its socket; without one, whether it could hold one.
+  // The running service's word on its connection; without one, whether it could hold one.
   if(S.socket){
     const sk=S.socket, dd=row(t('f_socket'),sk.connected?t('f_socket_on',{ago:ago(sk.since)}):sk.refused?t('f_socket_refused'):t('f_socket_off'));
     if(!sk.connected&&sk.error){ dd.title=sk.error; if(sk.refused)dd.style.color='var(--destructive)'; }
@@ -1527,7 +1529,7 @@ const LEVELS=[
 ];
 const LEVEL_ICON=Object.fromEntries(LEVELS.map(it=>[it.value,it.icon]));
 // The bridge's parts by the names people know them by; another shows as it is written.
-const SOURCES={setup:'src_setup',bridge:'src_bridge',watch:'src_watch',sync:'src_sync',heartbeat:'src_heartbeat',apisocket:'src_apisocket',commands:'src_commands',bridgesrv:'src_bridgesrv',config:'src_config',files:'src_files',pair:'src_pair',streams:'src_streams',control:'src_control',monitoring:'src_monitoring',remote:'src_remote',selfupdate:'src_selfupdate',telemetry:'src_telemetry',proxy:'src_proxy',logs:'src_logs'};
+const SOURCES={setup:'src_setup',bridge:'src_bridge',watch:'src_watch',sync:'src_sync',heartbeat:'src_heartbeat',gateway:'src_gateway',outbox:'src_outbox',commands:'src_commands',bridgesrv:'src_bridgesrv',config:'src_config',files:'src_files',pair:'src_pair',streams:'src_streams',control:'src_control',monitoring:'src_monitoring',remote:'src_remote',selfupdate:'src_selfupdate',telemetry:'src_telemetry',proxy:'src_proxy',logs:'src_logs'};
 const sourceName=src=>SOURCES[src]?t(SOURCES[src]):src;
 
 function addText(text,reset){

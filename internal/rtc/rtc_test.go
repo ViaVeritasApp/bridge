@@ -33,6 +33,20 @@ func (s *socket) Emit(_ context.Context, event string, data any, _ bool) error {
 	return nil
 }
 
+// Text and Data take the frames a stream sends, recorded as Emit records
+// events: the stream's id in the data, and bytes as base64 in "d".
+func (s *socket) Text(ctx context.Context, typ, id string, data any, control bool) error {
+	b, _ := json.Marshal(data)
+	m := map[string]any{}
+	_ = json.Unmarshal(b, &m)
+	m["id"] = id
+	return s.Emit(ctx, typ, m, control)
+}
+
+func (s *socket) Data(ctx context.Context, id string, seq uint64, p []byte) error {
+	return s.Emit(ctx, "stream_data", map[string]any{"id": id, "seq": seq, "d": base64.StdEncoding.EncodeToString(p)}, false)
+}
+
 func (s *socket) emit(event string, data any) error {
 	return s.Emit(context.Background(), event, data, false)
 }
@@ -116,8 +130,7 @@ func TestTail(t *testing.T) {
 		t.Fatalf("tail of nothing: %+v", a)
 	}
 	r.Open(streams.Open{ID: "x", Kind: "terminal", P2P: true})
-	d, _ := json.Marshal(map[string]any{"id": "x", "seq": 0, "d": base64.StdEncoding.EncodeToString([]byte("hello"))})
-	r.Data(d)
+	r.Data("x", 0, []byte("hello"))
 	sock.next(t, "stream_data", time.Second)
 	a := m.Tail(context.Background(), raw).(protocol.StreamTailAnswer)
 	if b, _ := base64.StdEncoding.DecodeString(a.D); !a.OK || a.Seq != 1 || string(b) != "hello" {

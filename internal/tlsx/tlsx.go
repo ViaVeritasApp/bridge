@@ -27,7 +27,7 @@ func PublicHost(ip, subdomain, zone string) string {
 	return strings.ReplaceAll(ip, ".", "-") + "." + subdomain + "." + zone
 }
 
-func tlsDir(dir string) string  { return filepath.Join(dir, "tls") }
+func tlsDir(dir string) string   { return filepath.Join(dir, "tls") }
 func certPath(dir string) string { return filepath.Join(tlsDir(dir), "cert.pem") }
 func keyPath(dir string) string  { return filepath.Join(tlsDir(dir), "key.pem") }
 func metaPath(dir string) string { return filepath.Join(tlsDir(dir), "meta.json") }

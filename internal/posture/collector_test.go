@@ -36,7 +36,7 @@ type fakeSocket struct {
 	got  []protocol.Posture
 }
 
-func (s *fakeSocket) emit(p protocol.Posture) error {
+func (s *fakeSocket) emit(p protocol.Posture, _ bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.down {

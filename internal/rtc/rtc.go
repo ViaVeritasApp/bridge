@@ -2,7 +2,7 @@
 // to the member's browser: the browser offers a WebRTC data channel through
 // ViaVeritas (rtc_offer, rtc_candidate), the bridge answers, and once the
 // channel opens the stream's data and acks move onto it (streams.Channel),
-// back to the socket when it closes or fails. A file read or written for the
+// back to the gateway connection when it closes or fails. A file read or written for the
 // file browser (file_get, file_put) goes on its channel only, and ends when
 // the channel does. One peer connection per stream,
 // its data channel labelled with the stream's id; it ends with the stream.
@@ -45,7 +45,7 @@ const (
 	keepAlive      = 2 * time.Second
 )
 
-// Emit sends an event to ViaVeritas on the bridge's socket (apisocket.Emit).
+// Emit sends an event to ViaVeritas with no answer (gateway.Send).
 type Emit func(event string, data any) error
 
 // Manager holds the peer connections of the streams that went direct.
@@ -300,7 +300,7 @@ func (p *peer) dataChannel(dc *webrtc.DataChannel) {
 	dc.OnClose(func() { p.close(protocol.RTCClosed) })
 }
 
-// close ends the peer connection once, its stream back on the socket, and
+// close ends the peer connection once, its stream back on the connection, and
 // tells ViaVeritas how it ended (unless state is "").
 func (p *peer) close(state protocol.RTCStateName) {
 	p.closing.Do(func() {

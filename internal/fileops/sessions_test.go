@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -38,6 +39,20 @@ func (f *socket) Emit(_ context.Context, name string, data any, _ bool) error {
 	b, _ := json.Marshal(data)
 	f.ch <- event{name, b}
 	return nil
+}
+
+// Text and Data take the frames a stream sends, recorded as Emit records
+// events: the stream's id in the data, and bytes as base64 in "d".
+func (f *socket) Text(ctx context.Context, typ, id string, data any, control bool) error {
+	b, _ := json.Marshal(data)
+	m := map[string]any{}
+	_ = json.Unmarshal(b, &m)
+	m["id"] = id
+	return f.Emit(ctx, typ, m, control)
+}
+
+func (f *socket) Data(ctx context.Context, id string, seq uint64, p []byte) error {
+	return f.Emit(ctx, "stream_data", map[string]any{"id": id, "seq": seq, "d": base64.StdEncoding.EncodeToString(p)}, false)
 }
 
 // next is the next event of that name for stream id, failing the test after

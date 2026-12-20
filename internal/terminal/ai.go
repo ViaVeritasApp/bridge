@@ -173,7 +173,7 @@ func later(a, b time.Time) time.Time {
 
 // HandleTouch takes an ai_touch: a tool call reached that AI session, so its
 // shell's idle clock starts again. An id that isn't an open ai_shell is let be.
-// It has apisocket.Handler's shape and answers nothing: ai_touch isn't acked.
+// It has gateway.Handler's shape and answers nothing: ai_touch is a send.
 func HandleTouch(_ context.Context, raw json.RawMessage) any {
 	var m protocol.AITouch
 	if json.Unmarshal(raw, &m) == nil {
@@ -302,7 +302,7 @@ func AIShell(s *streams.Stream) error {
 		delete(ai.shells, s.ID)
 		ai.mu.Unlock()
 		// What this computer decided holds even when the close didn't reach
-		// ViaVeritas (the socket dropped with it) and it opens the shell again.
+		// ViaVeritas (the connection dropped with it) and it opens the shell again.
 		switch s.EndedWith() {
 		case streams.CodeEnded, streams.CodePaused:
 			endAISession(p.SessionID, window)

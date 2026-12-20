@@ -33,7 +33,7 @@ type AgentHealth struct {
 	Arch           string     `json:"arch"`
 	StartedAt      time.Time  `json:"started_at"`
 	ConnectedSince *time.Time `json:"connected_since"`
-	// Reconnects is how often the socket connected again since the bridge started.
+	// Reconnects is how often the bridge connected again since it started.
 	Reconnects int             `json:"reconnects"`
 	RunAs      string          `json:"run_as"`
 	Features   map[string]bool `json:"features"`
@@ -74,7 +74,7 @@ type PostureCollected struct {
 // PostureCollectedKind is what collecting one kind came to: sent, unchanged
 // since the last one ViaVeritas has, or unavailable (the computer can't tell
 // it, it may not be collected now, or it didn't finish in time). None of the
-// three: it was collected and changed, but the socket didn't take it.
+// three: it was collected and changed, but the outbox didn't take it.
 type PostureCollectedKind struct {
 	Kind        PostureKind `json:"kind"`
 	Sent        bool        `json:"sent"`

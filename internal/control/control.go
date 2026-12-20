@@ -1,5 +1,5 @@
 // Package control lets the bridge's own tools reach the running service: the
-// dashboard and the CLI ask it how its socket, streams and updates stand, end
+// dashboard and the CLI ask it how its connection, streams and updates stand, end
 // a stream, and ask it to update now. The service listens on a random loopback port and writes the port
 // and a token to control.json in its state folder, which only administrators
 // can read (0600 owned by root; on Windows the folder is SYSTEM and
@@ -24,8 +24,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"bridge/internal/apisocket"
 	"bridge/internal/config"
+	"bridge/internal/gateway"
 	"bridge/internal/logx"
 	"bridge/internal/selfupdate"
 	"bridge/internal/streams"
@@ -37,7 +37,7 @@ type State struct {
 	PID       int                `json:"pid"`
 	Version   string             `json:"version"`
 	StartedAt string             `json:"started_at"`
-	Socket    apisocket.Status   `json:"socket"`
+	Socket    gateway.Status     `json:"socket"`
 	Streams   []streams.Info     `json:"streams"`
 	Update    *selfupdate.Status `json:"update,omitempty"`
 }
@@ -109,7 +109,7 @@ func Serve(ctx context.Context) error {
 			PID:       os.Getpid(),
 			Version:   config.DefaultVersion,
 			StartedAt: started,
-			Socket:    apisocket.CurrentStatus(),
+			Socket:    gateway.CurrentStatus(),
 			Streams:   streams.Default.List(),
 		}
 		if updateStatus != nil {

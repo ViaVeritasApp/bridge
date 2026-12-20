@@ -86,14 +86,14 @@ func (s *srv) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"service":         service,
 		"installState":    installState,
 		"lastHeartbeatAt": cfg.LastHeartbeatAt,
-		"socketReady":     cfg.BridgeID != "" && cfg.OrganizationID != "",
+		"socketReady":     cfg.BridgeID != "" && cfg.GatewayURL != "",
 		"signingKey":      cfg.SigningKey != "",
 		"logFile":         cfg.LogFile(),
 		"os":              runtime.GOOS,
 		"filesOn":         cfg.Effective(config.FeatureFiles),
 		"filesHere":       cfg.Allows(config.FeatureFiles),
 	}
-	// The running service's own word on its socket, when it answers.
+	// The running service's own word on its connection, when it answers.
 	if st, err := control.Ask(); err == nil {
 		resp["socket"], resp["openStreams"] = st.Socket, len(st.Streams)
 	}

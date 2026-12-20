@@ -74,7 +74,7 @@ const (
 	PhaseFailed     = "failed"
 )
 
-// Why an update wasn't started, as the socket's answer and ViaVeritas name it.
+// Why an update wasn't started, as the ask's answer and ViaVeritas name it.
 const (
 	CodeBusy     = "busy"
 	CodeNotNewer = "not_newer"
@@ -233,8 +233,8 @@ func (m *Manager) watch(ctx context.Context) {
 	}
 }
 
-// Confirm says the bridge reached ViaVeritas (a heartbeat went through, or the
-// socket connected): a version just put in place is installed for good.
+// Confirm says the bridge reached ViaVeritas (the gateway welcomed it): a
+// version just put in place is installed for good.
 func (m *Manager) Confirm() {
 	m.mu.Lock()
 	if m.st.Phase != PhaseRestarting || m.st.To != m.Version {

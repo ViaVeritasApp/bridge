@@ -67,9 +67,9 @@ func ackJSON(bytes int64, reset bool) []byte {
 	return b
 }
 
-func socketAck(id string, bytes int64, reset bool) json.RawMessage {
-	b, _ := json.Marshal(ackMsg{ID: id, Bytes: bytes, Reset: reset})
-	return b
+func socketAck(id string, bytes int64, reset bool) (string, json.RawMessage) {
+	b, _ := json.Marshal(ackMsg{Bytes: bytes, Reset: reset})
+	return id, b
 }
 
 func directSetup(t *testing.T) (*Registry, *fakeSender) {

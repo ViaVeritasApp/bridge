@@ -26,7 +26,7 @@ const (
 	// sniffBytes is how much of a file tells text from binary.
 	sniffBytes = 8 << 10
 	// answerBudget is the most a list, find or grep answer weighs as JSON, well
-	// under what one message on the socket may.
+	// under what one frame to the gateway may.
 	answerBudget = 700 << 10
 )
 

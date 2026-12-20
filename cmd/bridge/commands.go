@@ -16,7 +16,6 @@ import (
 
 	"bridge/internal/config"
 	"bridge/internal/control"
-	"bridge/internal/heartbeat"
 	"bridge/internal/logx"
 	"bridge/internal/pair"
 	"bridge/internal/platform"
@@ -273,6 +272,7 @@ func claimAndSave(apiURL, code string) (paired, error) {
 			c.BridgePort = cfg.BridgePort
 		}
 		c.APIBaseURL = claimCfg.APIBaseURL
+		c.GatewayURL = claimCfg.GatewayURL
 		c.BridgeID = claimCfg.BridgeID
 		c.OrganizationID = claimCfg.OrganizationID
 		c.ClientID = claimCfg.ClientID
@@ -288,10 +288,6 @@ func claimAndSave(apiURL, code string) (paired, error) {
 	if err != nil {
 		return paired{cfg: cfg, urls: urls}, err
 	}
-
-	// Heartbeat immediately so the API records this bridge and provisions/pushes
-	// TLS now, not after the restarted service's first loop tick.
-	heartbeat.SendNow(cfg)
 
 	restartOrStartService("service restarted to apply new config")
 	return paired{cfg: cfg, urls: urls, name: name}, nil
@@ -432,6 +428,11 @@ func runStatus(_ *cobra.Command, _ []string) error {
 	kv("signing_key", signingKey, true)
 	kv("organization", cfg.OrganizationID, true)
 	kv("api", cfg.APIBaseURL, true)
+	gateway := cfg.GatewayURL
+	if cfg.BridgeID != "" && gateway == "" {
+		gateway = "none: pair the bridge again, or nothing from ViaVeritas reaches it"
+	}
+	kv("gateway", gateway, true)
 	section("serving")
 	kv("bind", cfg.BridgeAddr(), true)
 	for _, f := range cfg.Folders {
@@ -457,13 +458,13 @@ func runStatus(_ *cobra.Command, _ []string) error {
 	}
 	section("service")
 	if st, err := control.Ask(); err == nil {
-		socket := "not connected"
+		connection := "not connected"
 		if st.Socket.Connected {
-			socket = "connected since " + st.Socket.Since
+			connection = "connected since " + st.Socket.Since
 		} else if st.Socket.Error != "" {
-			socket = "not connected: " + st.Socket.Error
+			connection = "not connected: " + st.Socket.Error
 		}
-		kv("socket", socket, true)
+		kv("connection", connection, true)
 		kv("streams", strconv.Itoa(len(st.Streams)), false)
 	} else {
 		kv("running", "false", false)

@@ -24,9 +24,32 @@ type fakeSender struct{ ch chan emitted }
 
 func newFake() *fakeSender { return &fakeSender{ch: make(chan emitted, 1024)} }
 
-func (f *fakeSender) Emit(_ context.Context, event string, data any, control bool) error {
+// closeSeen is a stream_close as the fake records it, its stream's id beside.
+type closeSeen struct {
+	ID string `json:"id"`
+	closeMsg
+}
+
+// dataMsg is how the fake records a data frame.
+type dataMsg struct {
+	ID  string `json:"id"`
+	Seq uint64 `json:"seq"`
+	D   string `json:"d"`
+}
+
+func (f *fakeSender) Text(_ context.Context, typ, id string, data any, control bool) error {
 	b, _ := json.Marshal(data)
-	f.ch <- emitted{event, b, control}
+	m := map[string]any{}
+	_ = json.Unmarshal(b, &m)
+	m["id"] = id
+	b, _ = json.Marshal(m)
+	f.ch <- emitted{typ, b, control}
+	return nil
+}
+
+func (f *fakeSender) Data(_ context.Context, id string, seq uint64, p []byte) error {
+	b, _ := json.Marshal(dataMsg{ID: id, Seq: seq, D: base64.StdEncoding.EncodeToString(p)})
+	f.ch <- emitted{"stream_data", b, false}
 	return nil
 }
 
@@ -74,9 +97,8 @@ func setup(t *testing.T, cfg config.Config) (*Registry, *fakeSender) {
 	return r, f
 }
 
-func data(id string, seq uint64, s string) json.RawMessage {
-	b, _ := json.Marshal(dataMsg{ID: id, Seq: seq, D: base64.StdEncoding.EncodeToString([]byte(s))})
-	return b
+func data(id string, seq uint64, s string) (string, uint64, []byte) {
+	return id, seq, []byte(s)
 }
 
 func decode(t *testing.T, e emitted) (dataMsg, string) {
@@ -124,9 +146,9 @@ func TestDataIsControlLast(t *testing.T) {
 	if e.control {
 		t.Fatal("stream data must queue behind control messages")
 	}
-	r.Close(json.RawMessage(`{"id":"s1","code":"stopped"}`))
+	r.Close("s1", json.RawMessage(`{"code":"stopped"}`))
 	// ViaVeritas closed it: the close goes back once, with its code and the bytes.
-	var c closeMsg
+	var c closeSeen
 	_ = json.Unmarshal(f.next(t, "stream_close").data, &c)
 	if c.ID != "s1" || c.Code != "stopped" || c.BytesIn != 1 || c.BytesOut != 1 {
 		t.Fatalf("close back %+v", c)
@@ -135,7 +157,7 @@ func TestDataIsControlLast(t *testing.T) {
 		t.Fatal("a closed stream is still listed")
 	}
 	// A close for a stream that is gone is let be: nothing answers it.
-	r.Close(json.RawMessage(`{"id":"s1","code":"stopped"}`))
+	r.Close("s1", json.RawMessage(`{"code":"stopped"}`))
 	f.none(t, "stream_close")
 }
 
@@ -193,19 +215,19 @@ func TestWriterWaitsForCredit(t *testing.T) {
 		t.Fatalf("sent %d before any ack, want the window (%d)", sent, Window)
 	}
 	f.none(t, "stream_data") // out of room until acked
-	r.Ack(json.RawMessage(`{"id":"b","bytes":` + fmt.Sprint(2*ChunkSize) + `}`))
+	r.Ack("b", json.RawMessage(`{"bytes":`+fmt.Sprint(2*ChunkSize)+`}`))
 	for sent < Window+2*ChunkSize {
 		_, s := decode(t, f.next(t, "stream_data"))
 		sent += len(s)
 	}
 	f.none(t, "stream_data")
 	// The reader came back from a dropped connection: all the room is free again.
-	r.Ack(json.RawMessage(`{"id":"b","bytes":0,"reset":true}`))
+	r.Ack("b", json.RawMessage(`{"bytes":0,"reset":true}`))
 	for sent < total {
 		_, s := decode(t, f.next(t, "stream_data"))
 		sent += len(s)
 	}
-	var c closeMsg
+	var c closeSeen
 	_ = json.Unmarshal(f.next(t, "stream_close").data, &c)
 	if c.Code != CodeDone {
 		t.Fatalf("closed with %q, want done", c.Code)
@@ -219,7 +241,10 @@ func TestReaderAcksWhatItConsumed(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		r.Data(data("s1", uint64(i), chunk))
 	}
-	var a ackMsg
+	var a struct {
+		ID string `json:"id"`
+		ackMsg
+	}
 	_ = json.Unmarshal(f.next(t, "stream_ack").data, &a)
 	if a.ID != "s1" || a.Bytes < ackEvery {
 		t.Fatalf("ack = %+v, want at least %d bytes", a, ackEvery)
@@ -242,7 +267,7 @@ func TestMoreThanTheWindowCloses(t *testing.T) {
 	for i := 0; i <= Window/ChunkSize; i++ {
 		r.Data(data("k", uint64(i), chunk))
 	}
-	var c closeMsg
+	var c closeSeen
 	_ = json.Unmarshal(f.next(t, "stream_close").data, &c)
 	if c.Code != CodeFlow {
 		t.Fatalf("closed with %q, want flow", c.Code)
@@ -275,7 +300,7 @@ func TestSwitchesDecideWhatOpens(t *testing.T) {
 	paused := cur
 	paused.RemotePaused = true
 	r.Enforce(paused)
-	var c closeMsg
+	var c closeSeen
 	_ = json.Unmarshal(f.next(t, "stream_close").data, &c)
 	if c.ID != "t1" || c.Code != CodePaused {
 		t.Fatalf("pausing closed %+v, want t1 paused", c)
@@ -345,7 +370,7 @@ func TestEndFromThisComputer(t *testing.T) {
 	if !r.End("s1", CodeEnded, "ended on the computer") {
 		t.Fatal("End found nothing")
 	}
-	var c closeMsg
+	var c closeSeen
 	_ = json.Unmarshal(f.next(t, "stream_close").data, &c)
 	if c.Code != CodeEnded {
 		t.Fatalf("closed with %q", c.Code)
@@ -371,7 +396,7 @@ func TestRemoteCloseLogsWhy(t *testing.T) {
 		return nil
 	})
 	r.Open(Open{ID: "w", Kind: "wait"})
-	r.Close(json.RawMessage(`{"id":"w","code":"flow","message":"sent past its window"}`))
+	r.Close("w", json.RawMessage(`{"code":"flow","message":"sent past its window"}`))
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -398,7 +423,7 @@ func sinkStream(t *testing.T, r *Registry) {
 
 func closedWith(t *testing.T, f *fakeSender) string {
 	t.Helper()
-	var c closeMsg
+	var c closeSeen
 	_ = json.Unmarshal(f.next(t, "stream_close").data, &c)
 	return c.Code
 }
@@ -486,8 +511,8 @@ func TestDescribeAndEndedWith(t *testing.T) {
 		t.Fatalf("ended with %q", code)
 	}
 	r.Open(Open{ID: "w2", Kind: "wait"})
-	raw, _ := json.Marshal(closeMsg{ID: "w2", Code: CodeDone})
-	r.Close(raw)
+	raw, _ := json.Marshal(closeMsg{Code: CodeDone})
+	r.Close("w2", raw)
 	if code := <-got; code != "" {
 		t.Fatalf("a close from ViaVeritas: %q", code)
 	}

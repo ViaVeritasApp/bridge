@@ -1,13 +1,33 @@
 package main
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	"bridge/internal/config"
 	"bridge/internal/inventory"
 	"bridge/internal/metrics"
+	"bridge/internal/outbox"
+	"bridge/internal/protocol"
 )
+
+// reported is what the outbox sends on a connection within a little while.
+func reported(t *testing.T, box *outbox.Outbox) []string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	var kinds []string
+	box.Run(ctx, func(frame []byte) error {
+		m, err := protocol.Decode(frame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kinds = append(kinds, m.Kind)
+		return nil
+	})
+	return kinds
+}
 
 func TestMonitoringKeepsNothingItsSwitchesTurnedOff(t *testing.T) {
 	config.SetInstallDir(t.TempDir())
@@ -18,9 +38,13 @@ func TestMonitoringKeepsNothingItsSwitchesTurnedOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	live := config.NewLive(cfg)
-	m := newMonitoring(live)
+	box := outbox.New(nil)
+	m := newMonitoring(live, box)
 	m.inv, m.invHash = &inventory.Inventory{Personal: &inventory.Personal{}}, "h1"
-	m.buffer.Add(metrics.Sample{T: 1})
+	if sent, err := m.sendInventory(); !sent || err != nil {
+		t.Fatalf("the inventory wasn't reported: %v", err)
+	}
+	box.Sample(metrics.Sample{T: 1})
 
 	cfg.Features = map[config.Feature]bool{config.FeatureMetrics: false, config.FeatureInventory: true, config.FeatureInventoryPersonal: false}
 	time.Sleep(10 * time.Millisecond)
@@ -28,11 +52,14 @@ func TestMonitoringKeepsNothingItsSwitchesTurnedOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	live.Reload()
-	if m.buffer.Len() != 0 {
+	if box.QueuedSamples() != 0 {
 		t.Error("samples taken while metrics ran are still kept")
 	}
 	if m.inv != nil {
 		t.Error("the inventory naming its users is still kept")
+	}
+	if got := reported(t, box); len(got) != 0 {
+		t.Errorf("still reported after the switches went off: %v", got)
 	}
 	select {
 	case <-m.recheck:
@@ -40,7 +67,7 @@ func TestMonitoringKeepsNothingItsSwitchesTurnedOff(t *testing.T) {
 		t.Error("the inventory isn't collected again")
 	}
 
-	// Collected just before the switch went off, it isn't sent: it is collected again.
+	// Collected just before the switch went off, it isn't reported: it is collected again.
 	m.inv, m.invHash = &inventory.Inventory{Personal: &inventory.Personal{}}, "h2"
 	m.sendInventory()
 	select {
@@ -48,9 +75,7 @@ func TestMonitoringKeepsNothingItsSwitchesTurnedOff(t *testing.T) {
 	default:
 		t.Error("an inventory naming its users was let through")
 	}
-	m.buffer.Add(metrics.Sample{T: 2})
-	m.flush()
-	if m.buffer.Len() != 0 {
-		t.Error("a sample waits to be sent while metrics is off")
+	if got := reported(t, box); len(got) != 0 {
+		t.Errorf("reported %v", got)
 	}
 }

@@ -1,6 +1,6 @@
 // Package telemetry keeps what happens to the bridge itself (it started,
 // stopped or crashed; an update started, failed, was taken back or was
-// installed) and sends it to ViaVeritas over the socket, where the portal's
+// installed) for the outbox to report to ViaVeritas, where the portal's
 // Activity tab shows it. Events wait in events.jsonl in the bridge's folder
 // until ViaVeritas acknowledges them, so one written just before a restart (an
 // update) or while the computer is offline isn't lost.
@@ -12,7 +12,6 @@ package telemetry
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -54,15 +53,9 @@ const (
 	keep = 200
 	// maxText is the longest text a detail keeps (a crash's trace).
 	maxText = 12 << 10
-	// batch is how many go in one message.
-	batch = 50
-	// every is how often waiting events are tried again while the socket is up.
-	every = time.Minute
+	// Batch is how many go in one report.
+	Batch = 50
 )
-
-// ErrTooLarge is what send returns when the events don't fit in one message:
-// Run sends fewer at a time, and drops an event too large to go alone.
-var ErrTooLarge = errors.New("the events don't fit in one message")
 
 // Store keeps the events in a file until they are sent.
 type Store struct {
@@ -141,51 +134,8 @@ func (s *Store) Drop(ids []string) {
 	}
 }
 
-// Flush asks Run to send what waits now (the socket connected).
-func (s *Store) Flush() {
-	select {
-	case s.nudge <- struct{}{}:
-	default:
-	}
-}
-
-// Run sends what waits through send until ctx ends: when an event is kept,
-// when asked (Flush), and every minute. An event leaves the file only once
-// send returns without an error, or once it alone is too large to send.
-func (s *Store) Run(ctx context.Context, send func(ctx context.Context, events []Event) error) {
-	for {
-		for {
-			events := s.Pending()
-			if len(events) == 0 {
-				break
-			}
-			if len(events) > batch {
-				events = events[:batch]
-			}
-			err := send(ctx, events)
-			for errors.Is(err, ErrTooLarge) && len(events) > 1 {
-				events = events[:len(events)/2]
-				err = send(ctx, events)
-			}
-			if errors.Is(err, ErrTooLarge) {
-				logx.Warn("telemetry", "the %s event was dropped: %v", events[0].Kind, err)
-			} else if err != nil {
-				break
-			}
-			ids := make([]string, len(events))
-			for i, ev := range events {
-				ids[i] = ev.ID
-			}
-			s.Drop(ids)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-s.nudge:
-		case <-time.After(every):
-		}
-	}
-}
+// Notify fires after an event is kept.
+func (s *Store) Notify() <-chan struct{} { return s.nudge }
 
 // read is the file's events; a line it can't read is skipped. Holds s.mu.
 func (s *Store) read() []Event {

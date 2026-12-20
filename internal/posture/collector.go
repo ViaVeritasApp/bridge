@@ -72,7 +72,7 @@ type held struct {
 // runs; accounts and process users only while personal is on too.
 type Collector struct {
 	gate  func() (on, personal bool)
-	emit  func(protocol.Posture) error
+	emit  func(p protocol.Posture, personal bool) error
 	kinds map[protocol.PostureKind]CollectFunc
 	first time.Duration
 	gap   time.Duration
@@ -88,13 +88,13 @@ type Collector struct {
 	wake    chan struct{}
 }
 
-// NewCollector collects with this computer's Kinds. emit sends one posture
-// and answers an error when it didn't go.
-func NewCollector(gate func() (on, personal bool), emit func(protocol.Posture) error) *Collector {
+// NewCollector collects with this computer's Kinds. emit reports one posture,
+// saying whether it names people, and answers an error when it didn't go.
+func NewCollector(gate func() (on, personal bool), emit func(p protocol.Posture, personal bool) error) *Collector {
 	return newCollector(gate, emit, Kinds())
 }
 
-func newCollector(gate func() (on, personal bool), emit func(protocol.Posture) error, kinds map[protocol.PostureKind]CollectFunc) *Collector {
+func newCollector(gate func() (on, personal bool), emit func(p protocol.Posture, personal bool) error, kinds map[protocol.PostureKind]CollectFunc) *Collector {
 	c := &Collector{
 		gate: gate, emit: emit, kinds: kinds, first: firstAfter, gap: stagger,
 		last: map[protocol.PostureKind]*held{}, sent: map[protocol.PostureKind]string{},
@@ -185,7 +185,7 @@ func (c *Collector) Changed() {
 	c.poke()
 }
 
-// Connected sends every kind again: the API may have missed any while the socket was down.
+// Connected reports every kind again: ViaVeritas may have missed any while the bridge was away.
 func (c *Collector) Connected() {
 	c.mu.Lock()
 	clear(c.sent)
@@ -291,7 +291,7 @@ func (c *Collector) send(kind protocol.PostureKind) (sent, unchanged bool) {
 	if on, personal := c.gate(); !on || (h.personal && !personal) {
 		return false, false
 	}
-	if err := c.emit(h.posture); err != nil {
+	if err := c.emit(h.posture, h.personal); err != nil {
 		return false, false
 	}
 	c.mu.Lock()

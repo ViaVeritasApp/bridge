@@ -105,20 +105,19 @@ func emit(l level, comp, format string, args ...any) {
 	_, _ = io.WriteString(out, line)
 	mu.Unlock()
 
-	// Fan the plain formatted line to an optional extra sink (the socket log
-	// forwarder). Called outside mu; the sink must not block.
+	// Fan the plain formatted line to an optional extra sink. Called outside
+	// mu; the sink must not block.
 	if s := logSink.Load(); s != nil {
 		(*s)(line)
 	}
 }
 
-// logSink is an optional extra destination for every emitted line, installed via
-// SetSink. Used by internal/apisocket to stream logs to ViaVeritas.
+// logSink is an optional extra destination for every emitted line, installed
+// via SetSink (tests read the log through it).
 var logSink atomic.Pointer[func(string)]
 
 // SetSink installs fn as an extra destination for every emitted line (nil to
-// remove). fn is called from emit and must not block — the socket forwarder
-// hands the line to a buffered channel and returns immediately.
+// remove). fn is called from emit and must not block.
 func SetSink(fn func(string)) {
 	if fn == nil {
 		logSink.Store(nil)

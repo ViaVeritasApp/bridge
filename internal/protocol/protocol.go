@@ -1,4 +1,4 @@
-// Package protocol holds what protocol 3 added to the bridge's socket: the
+// Package protocol holds what the bridge and ViaVeritas say to each other: the
 // events, their messages and acks, and the codes and limits both sides check.
 // The API's DTOs and the portal's types have the same shapes.
 package protocol
@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// Events on the bridge's socket.
+// Events asked or sent between the bridge and ViaVeritas.
 const (
 	// EventPosture: bridge → API, one kind of posture as collected.
 	EventPosture = "posture"

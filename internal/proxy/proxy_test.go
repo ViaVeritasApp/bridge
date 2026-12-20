@@ -40,6 +40,20 @@ func (s *socket) Emit(_ context.Context, event string, data any, _ bool) error {
 	return nil
 }
 
+// Text and Data take the frames a stream sends, recorded as Emit records
+// events: the stream's id in the data, and bytes as base64 in "d".
+func (s *socket) Text(ctx context.Context, typ, id string, data any, control bool) error {
+	b, _ := json.Marshal(data)
+	m := map[string]any{}
+	_ = json.Unmarshal(b, &m)
+	m["id"] = id
+	return s.Emit(ctx, typ, m, control)
+}
+
+func (s *socket) Data(ctx context.Context, id string, seq uint64, p []byte) error {
+	return s.Emit(ctx, "stream_data", map[string]any{"id": id, "seq": seq, "d": base64.StdEncoding.EncodeToString(p)}, false)
+}
+
 func (s *socket) output(id string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -122,8 +136,7 @@ func open(t *testing.T, reg *streams.Registry, id, kind string, params any) stre
 }
 
 func send(reg *streams.Registry, id string, seq int, data string) {
-	raw, _ := json.Marshal(map[string]any{"id": id, "seq": seq, "d": base64.StdEncoding.EncodeToString([]byte(data))})
-	reg.Data(raw)
+	reg.Data(id, uint64(seq), []byte(data))
 }
 
 func portOf(t *testing.T, addr string) int {
