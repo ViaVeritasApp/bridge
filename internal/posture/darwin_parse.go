@@ -1,10 +1,7 @@
 package posture
 
 import (
-	"bytes"
-	"encoding/base64"
 	"encoding/json"
-	"encoding/xml"
 	"errors"
 	"io/fs"
 	"math"
@@ -15,135 +12,14 @@ import (
 	"time"
 
 	gosensors "github.com/shirou/gopsutil/v4/sensors"
+
+	"bridge/internal/plist"
 )
 
 // The macOS parsers live in an untagged file so their tests run anywhere.
-// macOS tools print property lists, decoded here into map[string]any, []any,
-// string, int64, uint64, float64, bool, time.Time and []byte.
+// macOS tools print property lists, decoded by internal/plist.
 
-func darwinPlist(data []byte) (any, error) {
-	dec := xml.NewDecoder(bytes.NewReader(data))
-	for {
-		tok, err := dec.Token()
-		if err != nil {
-			return nil, err
-		}
-		if start, ok := tok.(xml.StartElement); ok && start.Name.Local != "plist" {
-			return darwinPlistValue(dec, start)
-		}
-	}
-}
-
-func darwinPlistValue(dec *xml.Decoder, start xml.StartElement) (any, error) {
-	switch start.Name.Local {
-	case "dict":
-		m := map[string]any{}
-		key, haveKey := "", false
-		for {
-			tok, err := dec.Token()
-			if err != nil {
-				return nil, err
-			}
-			switch t := tok.(type) {
-			case xml.StartElement:
-				if t.Name.Local == "key" {
-					if key, err = darwinPlistText(dec); err != nil {
-						return nil, err
-					}
-					haveKey = true
-					continue
-				}
-				v, err := darwinPlistValue(dec, t)
-				if err != nil {
-					return nil, err
-				}
-				if haveKey {
-					m[key] = v
-					haveKey = false
-				}
-			case xml.EndElement:
-				return m, nil
-			}
-		}
-	case "array":
-		list := []any{}
-		for {
-			tok, err := dec.Token()
-			if err != nil {
-				return nil, err
-			}
-			switch t := tok.(type) {
-			case xml.StartElement:
-				v, err := darwinPlistValue(dec, t)
-				if err != nil {
-					return nil, err
-				}
-				list = append(list, v)
-			case xml.EndElement:
-				return list, nil
-			}
-		}
-	case "true", "false":
-		if err := dec.Skip(); err != nil {
-			return nil, err
-		}
-		return start.Name.Local == "true", nil
-	}
-	text, err := darwinPlistText(dec)
-	if err != nil {
-		return nil, err
-	}
-	text = strings.TrimSpace(text)
-	switch start.Name.Local {
-	case "string":
-		return text, nil
-	case "integer":
-		if n, err := strconv.ParseInt(text, 10, 64); err == nil {
-			return n, nil
-		}
-		if n, err := strconv.ParseUint(text, 10, 64); err == nil {
-			return n, nil
-		}
-		return nil, nil
-	case "real":
-		f, _ := strconv.ParseFloat(text, 64)
-		return f, nil
-	case "date":
-		t, err := time.Parse(time.RFC3339, text)
-		if err != nil {
-			return nil, nil
-		}
-		return t, nil
-	case "data":
-		b, _ := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(text), ""))
-		return b, nil
-	}
-	return nil, nil
-}
-
-func darwinPlistText(dec *xml.Decoder) (string, error) {
-	var sb strings.Builder
-	depth := 0
-	for {
-		tok, err := dec.Token()
-		if err != nil {
-			return "", err
-		}
-		switch t := tok.(type) {
-		case xml.CharData:
-			if depth == 0 {
-				sb.Write(t)
-			}
-		case xml.StartElement:
-			depth++
-		case xml.EndElement:
-			if depth == 0 {
-				return sb.String(), nil
-			}
-			depth--
-		}
-	}
-}
+func darwinPlist(data []byte) (any, error) { return plist.Decode(data) }
 
 func darwinMap(v any) map[string]any {
 	m, _ := v.(map[string]any)

@@ -34,11 +34,6 @@ func (osImpl) OpenBrowser(url string) {
 	go func() { _ = cmd.Wait() }()
 }
 
-// maxGroups is how many supplementary groups a process may have: macOS allows
-// 16 (NGROUPS_MAX) and refuses more with EINVAL, though an account can be in
-// more; Linux allows 65536.
-var maxGroups = map[string]int{"darwin": 16}
-
 // invoker is the person who ran this root process through sudo (SUDO_UID) or
 // pkexec (PKEXEC_UID), or false when it runs as itself.
 func invoker() (u *user.User, uid, gid uint32, ok bool) {
@@ -70,17 +65,8 @@ func asInvoker(cmd *exec.Cmd) {
 	if !ok {
 		return
 	}
-	var groups []uint32
-	if gids, err := u.GroupIds(); err == nil {
-		for _, g := range gids {
-			if n, err := strconv.ParseUint(g, 10, 32); err == nil {
-				groups = append(groups, uint32(n))
-			}
-		}
-	}
-	if m := maxGroups[runtime.GOOS]; m > 0 && len(groups) > m {
-		groups = groups[:m]
-	}
+	gids, _ := u.GroupIds()
+	groups := Groups(gid, gids)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uid, Gid: gid, Groups: groups}}
 	cmd.Env = append(os.Environ(), "HOME="+u.HomeDir, "USER="+u.Username, "LOGNAME="+u.Username)
 }

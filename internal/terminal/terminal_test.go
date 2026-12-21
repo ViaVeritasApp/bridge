@@ -101,9 +101,15 @@ func (s *socket) await(t *testing.T, name, id string, within time.Duration) map[
 
 func setup(t *testing.T) (*streams.Registry, *socket) {
 	t.Helper()
+	return setupNotices(t, false)
+}
+
+// setupNotices is setup, with the screen told of sessions when notices is true.
+func setupNotices(t *testing.T, notices bool) (*streams.Registry, *socket) {
+	t.Helper()
 	cfg := config.Defaults()
 	cfg.Features = map[config.Feature]bool{config.FeatureTerminal: true}
-	cfg.HideSessionNotices = true
+	cfg.HideSessionNotices = !notices
 	reg := streams.New()
 	reg.SetConfig(func() config.Config { return cfg })
 	Register(reg, func() config.Config { return cfg })
@@ -270,5 +276,54 @@ func TestSystemPathLeavesOutOthersFolders(t *testing.T) {
 	}
 	if me.ownsOrRoot(mine) {
 		t.Fatal("a folder anyone may change was kept")
+	}
+}
+
+// A shell or command that never started is never announced on the screen: it
+// did nothing on this computer.
+func TestWhatNeverStartedIsNeverAnnounced(t *testing.T) {
+	reg, sock := setupNotices(t, true)
+	resolve = func(runAs config.RunAs) (*Account, error) {
+		a, err := Resolve(runAs)
+		if err == nil {
+			a.Shell = t.TempDir() + "/no-such-shell"
+		}
+		return a, err
+	}
+	t.Cleanup(func() { resolve = Resolve })
+	before := len(said())
+
+	if a := open(t, reg, "c40", "exec", map[string]any{"command": "echo hi"}); !a.OK {
+		t.Fatalf("open: %+v", a)
+	}
+	closed := sock.await(t, "stream_close", "c40", 10*time.Second)
+	if closed["code"] != streams.CodeError || !strings.HasPrefix(fmt.Sprint(closed["message"]), "the command didn't start: ") {
+		t.Errorf("command closed with %v", closed)
+	}
+	if a := open(t, reg, "t40", "terminal", nil); !a.OK {
+		t.Fatalf("open: %+v", a)
+	}
+	closed = sock.await(t, "stream_close", "t40", 10*time.Second)
+	if closed["code"] != streams.CodeError || !strings.HasPrefix(fmt.Sprint(closed["message"]), "the shell didn't start: ") {
+		t.Errorf("terminal closed with %v", closed)
+	}
+	if got := said(); len(got) != before {
+		t.Errorf("the screen said %q of what never started", got[before:])
+	}
+}
+
+// A command that runs is announced once it started, when the computer wants it said.
+func TestACommandThatRunsIsAnnounced(t *testing.T) {
+	reg, sock := setupNotices(t, true)
+	before := len(said())
+	if a := open(t, reg, "c41", "exec", map[string]any{"command": "exit 2"}); !a.OK {
+		t.Fatalf("open: %+v", a)
+	}
+	if closed := sock.await(t, "stream_close", "c41", 10*time.Second); closed["exit_code"] != float64(2) {
+		t.Errorf("closed with %v", closed)
+	}
+	got := said()[before:]
+	if len(got) != 1 || !strings.Contains(got[0], "ran a command on this computer") {
+		t.Errorf("the screen said %q", got)
 	}
 }

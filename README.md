@@ -468,6 +468,13 @@ one switch covers both.
   root, or SYSTEM). The bridge never keeps a password; with `user` and nobody
   signed in, a session is refused before it opens (`unavailable`). A bridge not
   running as root (a developer's run) runs them as itself.
+- **The account's groups** go with it: its primary group first, then the others
+  in the order the system lists them, each once. macOS starts a process with 16
+  groups at most and refuses to start it at all with more, so an account in
+  more than 16 keeps the first 16 there. `staff` and `admin` come early in the
+  system's order, so they stay. Linux takes far more groups than an account is
+  ever in. A file browser's helper and a browser the setup opens get the same
+  list.
 - **A terminal** is the account's login shell (PowerShell on Windows) in a
   pseudo-terminal (`go-pty`: PTY, ConPTY on Windows), sized as ViaVeritas says
   and resized with it. It ends when the shell exits (with its exit code), when
@@ -479,8 +486,13 @@ one switch covers both.
   asked, an hour at most) it is stopped (`timeout`). Four at most at once.
 - When one opens, the bridge tells ViaVeritas who it runs as (`stream_info`),
   logs it (`[remote]`), and says it on this computer's screen unless switched
-  off (`bridge sessions notices off`): a notification on macOS and Linux, a
-  message box on Windows. Ending one ends what it started (its process group).
+  off (`bridge sessions notices off`, or the switch "Say it on this computer's
+  screen when one starts" on the dashboard's Terminals and commands card): a
+  notification on macOS and Linux, a message box on Windows. The screen says it
+  only once the shell or the command has started: one that couldn't start
+  closes `error` with "the shell didn't start: ..." or "the command didn't
+  start: ..." and nothing is shown. Ending one ends what it started (its
+  process group).
 - The log keeps who opened it, the account it runs as and the stream's id, and
   for a command only its program's name, never the command line: every account
   on the computer can read the log. Control characters in names are escaped.
@@ -585,9 +597,10 @@ what is open. What is dialled is the address the name resolved to here.
   request, its body the first `body_bytes` the API sends (10 MB at most), its
   answer streamed back as a JSON line (`{status, headers, address, tls}`) and
   then the body. Redirects come back as they are, never followed; hop-by-hop
-  headers stay out. HTTPS is checked against the system's authorities, or, when
-  the request gives a pin (`tls_pin`, the certificate's SHA-256), only against it.
-  Thirty seconds unless asked, two minutes at most. Four at once.
+  headers stay out. HTTPS is checked against the computer's trust store (see
+  "Certificates of the computer's network" below), or, when the request gives a
+  pin (`tls_pin`, the certificate's SHA-256), only against it. Thirty seconds
+  unless asked, two minutes at most. Four at once.
 - **`tcp`** (`{host, port}`): bytes both ways until either side ends, 30
   minutes without either sending (`idle`) or four hours in all (`max_time`); the
   address reached goes back as `stream_info`. The host is a name or an address
@@ -598,6 +611,47 @@ what is open. What is dialled is the address the name resolved to here.
 - Failures close with `unreachable` (no answer, or a name that doesn't resolve
   here), `tls` (an untrusted certificate) or `timeout`. The log keeps who asked
   and where, without a request's query, and how it ended.
+
+### Certificates of the computer's network
+
+`internal/truststore`. An `http` request without a pin trusts what this
+computer trusts. Windows and Linux check a certificate against their own store
+already. macOS checks it under its own policy, which also refuses a TLS
+certificate valid for more than 825 days even when it comes from a root the
+administrator trusts ("certificate is not standards compliant"), as the
+certificates of many home and office authorities are. So on macOS, when the
+system refuses a certificate under that policy, the bridge checks it again
+against the roots this Mac's administrator trusts for SSL:
+
+- The roots are the certificates of `/Library/Keychains/System.keychain` that
+  the administrator's trust settings trust as a root for SSL servers: with an
+  empty list of settings (trusted for everything), or with a "trust as root"
+  setting for SSL servers or for every policy. A setting kept to one
+  application, one host name or some key uses doesn't count, and neither does
+  an SSL setting named for clients.
+- A certificate with a "deny" setting for SSL servers or for every policy is
+  never trusted, whatever that setting is kept to, and neither is one whose
+  setting can't be read. A server that sends such a certificate, or whose chain
+  holds one, is refused.
+- The bridge reads the settings and the keychain with the `security` tool
+  (`security trust-settings-export -d` and `security find-certificate -a -p`),
+  five seconds at most per run, and keeps what it read for a minute: a root the
+  administrator stops trusting, or a certificate they deny, counts within a
+  minute. macOS keeps no file of these settings that the bridge could watch
+  for a change.
+- macOS's refusals that Go names stand as they are, without the second check:
+  an expired certificate, another host name, and an authority macOS doesn't
+  trust. So does a revoked certificate. Any other refusal reaches the bridge as
+  Apple's text alone, without its code, so it goes to the second check.
+- The check is the one every TLS client makes: the host name, the dates, a
+  certificate meant for servers, and a chain to one of those roots through the
+  intermediates the server sent. Only Apple's own rules on lifetime and
+  compliance are left out.
+- A certificate neither accepts closes `tls` with "neither this Mac's policy
+  nor the roots it trusts accept it", followed by what each said.
+- Only what members reach through the computer is checked this way. The
+  bridge's own connections to ViaVeritas (the gateway, the API, storage,
+  releases) keep the system's check.
 
 ## Files on the computer
 

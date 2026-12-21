@@ -188,3 +188,25 @@ func TestNoActionStartsOnceTheSetupCloses(t *testing.T) {
 		t.Errorf("an action after the setup closed: %d, want 503", w.Code)
 	}
 }
+
+// The screen's session notices switch is the page's alone: the session's
+// cookie and the page's token, and a body that says on or off.
+func TestTheNoticesSwitchNeedsTheSession(t *testing.T) {
+	_, ts, _ := newSession(t)
+	cookie := &http.Cookie{Name: sessionCookie, Value: "session-value"}
+	for _, c := range []struct {
+		header map[string]string
+		cookie *http.Cookie
+	}{
+		{map[string]string{"X-CSRF": "page-token"}, nil},
+		{map[string]string{"X-CSRF": "guess"}, cookie},
+		{map[string]string{"X-CSRF": "page-token", "Sec-Fetch-Site": "cross-site"}, cookie},
+	} {
+		if res, _ := call(t, "POST", ts.URL+"/api/sessions/notices", `{"on":false}`, c.header, c.cookie); res.StatusCode != http.StatusForbidden {
+			t.Errorf("notices with %v, cookie %v: %d", c.header, c.cookie != nil, res.StatusCode)
+		}
+	}
+	if res, _ := call(t, "POST", ts.URL+"/api/sessions/notices", `not json`, map[string]string{"X-CSRF": "page-token"}, cookie); res.StatusCode != http.StatusBadRequest {
+		t.Errorf("notices with a body that isn't JSON: %d", res.StatusCode)
+	}
+}

@@ -19,6 +19,7 @@ import (
 
 	"bridge/internal/logx"
 	"bridge/internal/streams"
+	"bridge/internal/truststore"
 )
 
 type httpParams struct {
@@ -28,7 +29,7 @@ type httpParams struct {
 	BodyBytes      int64       `json:"body_bytes,omitempty"`
 	TimeoutSeconds int         `json:"timeout_seconds,omitempty"`
 	// TLSPin, when given, is the SHA-256 of the certificate HTTPS must present
-	// (a server with a certificate of its own); without it, the system's authorities check it.
+	// (a server with a certificate of its own); without it, the computer's trust store checks it.
 	TLSPin string `json:"tls_pin,omitempty"`
 }
 
@@ -100,7 +101,7 @@ func isPin(pin string) bool {
 
 // HTTP sends one request and streams back its answer: a JSON line (Head) then
 // the body. Redirects are answered as they are, never followed; HTTPS is
-// checked against the system's authorities, or only against the pin the
+// checked against the computer's trust store, or only against the pin the
 // request gives. The request's body is what ViaVeritas sends first, BodyBytes of it.
 func HTTP(s *streams.Stream) error {
 	var p httpParams
@@ -185,10 +186,13 @@ func HTTP(s *streams.Stream) error {
 	return nil
 }
 
-// tlsConfig checks the target's certificate: as usual, or only against the pin (a server with a certificate of its own).
+// tlsConfig checks the target's certificate against the computer's trust
+// store (internal/truststore), or only against the pin (a server with a
+// certificate of its own).
 func tlsConfig(serverName, pin string) *tls.Config {
 	c := &tls.Config{ServerName: serverName, MinVersion: tls.VersionTLS12}
 	if pin == "" {
+		truststore.UseComputerRoots(c)
 		return c
 	}
 	c.InsecureSkipVerify = true // the pin is the check

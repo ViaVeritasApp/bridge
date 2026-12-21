@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"bridge/internal/config"
+	"bridge/internal/platform"
 )
 
 // Resolve is the account sessions run as now. A bridge that isn't root (a
@@ -48,13 +49,8 @@ func lookup(name string, system bool) (*Account, error) {
 	uid, _ := strconv.ParseUint(u.Uid, 10, 32)
 	gid, _ := strconv.ParseUint(u.Gid, 10, 32)
 	a := &Account{Name: u.Username, Home: u.HomeDir, Shell: loginShell(u.Username), System: system || uid == 0, UID: uint32(uid), GID: uint32(gid)}
-	if ids, err := u.GroupIds(); err == nil {
-		for _, id := range ids {
-			if g, err := strconv.ParseUint(id, 10, 32); err == nil {
-				a.Groups = append(a.Groups, uint32(g))
-			}
-		}
-	}
+	ids, _ := u.GroupIds()
+	a.Groups = platform.Groups(a.GID, ids)
 	a.switchTo = os.Geteuid() == 0 && uint32(os.Geteuid()) != a.UID
 	if a.Home == "" {
 		a.Home = "/"

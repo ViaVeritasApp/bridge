@@ -37,6 +37,9 @@ const (
 // sessions an earlier registry opened may still be reading it.
 var configSource atomic.Pointer[func() config.Config]
 
+// resolve is Resolve, swapped in tests for an account whose shell can't start.
+var resolve = Resolve
+
 func configOf() config.Config {
 	if fn := configSource.Load(); fn != nil {
 		return (*fn)()
@@ -142,7 +145,7 @@ type shell struct {
 // one of sh's limits ends it.
 func runShell(s *streams.Stream, sh shell) error {
 	cfg := configOf()
-	acct, err := Resolve(cfg.SessionsRunAs())
+	acct, err := resolve(cfg.SessionsRunAs())
 	if err != nil {
 		return err
 	}
@@ -306,7 +309,7 @@ func Exec(s *streams.Stream) error {
 // with its exit code), ViaVeritas closes it, or timeout (CodeTimeout).
 func runCommand(s *streams.Stream, command string, timeout time.Duration, started func(cfg config.Config, acct *Account)) error {
 	cfg := configOf()
-	acct, err := Resolve(cfg.SessionsRunAs())
+	acct, err := resolve(cfg.SessionsRunAs())
 	if err != nil {
 		return err
 	}
@@ -324,9 +327,12 @@ func runCommand(s *streams.Stream, command string, timeout time.Duration, starte
 		return nil
 	}
 	cmd.WaitDelay = 5 * time.Second
-	started(cfg, acct)
-
-	err = cmd.Run()
+	// The screen tells of a command only once it runs: one that never started
+	// did nothing on this computer.
+	if err = cmd.Start(); err == nil {
+		started(cfg, acct)
+		err = cmd.Wait()
+	}
 	switch {
 	case s.Context().Err() != nil:
 		return nil
