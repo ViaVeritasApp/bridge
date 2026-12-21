@@ -15,7 +15,7 @@ require (
 	github.com/shirou/gopsutil/v4 v4.26.11
 	github.com/spf13/cobra v1.8.1
 	github.com/yusufpapurcu/wmi v1.2.4
-	golang.org/x/sys v0.50.0
+	golang.org/x/sys v0.51.0
 )
 
 require (
@@ -43,7 +43,7 @@ require (
 	github.com/tklauser/numcpus v0.12.0 // indirect
 	github.com/u-root/u-root v0.11.0 // indirect
 	github.com/wlynxg/anet v0.0.5 // indirect
-	golang.org/x/crypto v0.48.0 // indirect
-	golang.org/x/net v0.50.0 // indirect
+	golang.org/x/crypto v0.61.0 // indirect
+	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/time v0.14.0 // indirect
 )
