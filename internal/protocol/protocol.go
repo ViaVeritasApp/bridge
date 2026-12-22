@@ -34,6 +34,37 @@ const (
 	EventAITouch = "ai_touch"
 	// EventAIExtend: API → bridge, not acked; an AI session was extended, so its shell's window ends later.
 	EventAIExtend = "ai_extend"
+	// EventSettings: API → bridge, acked with SettingsAnswer; opens one of the computer's settings for the person signed in at it.
+	EventSettings = "settings"
+)
+
+// Settings asks the bridge to open one of its computer's settings on the screen.
+type Settings struct {
+	Pane string `json:"pane"`
+}
+
+// SettingsAnswer acks Settings, or refuses it with a Code (CodeSettingsUnknown,
+// CodeSettingsNobody, CodeSettingsFailed) and a Message.
+type SettingsAnswer struct {
+	OK      bool   `json:"ok"`
+	Code    string `json:"code,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
+// The settings a bridge may be asked to open.
+const (
+	// SettingsFullDiskAccess: macOS's Full Disk Access list, with the bridge's program shown in Finder beside it.
+	SettingsFullDiskAccess = "full_disk_access"
+)
+
+// Codes a Settings is refused with.
+const (
+	// CodeSettingsUnknown: there is no such setting, or not on this computer.
+	CodeSettingsUnknown = "settings-unknown"
+	// CodeSettingsNobody: nobody is signed in at the computer to see it.
+	CodeSettingsNobody = "settings-nobody"
+	// CodeSettingsFailed: the computer didn't open it.
+	CodeSettingsFailed = "settings-failed"
 )
 
 // PostureKind is one part of the computer's posture, collected and sent on its own.

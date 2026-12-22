@@ -119,7 +119,16 @@ bridge, never a second one:
 macOS keeps background services out of Desktop, Documents, Downloads, iCloud
 Drive and other disks. A synced folder there needs Full Disk Access for
 `/opt/viaveritas/bridge/bridge` (System Settings › Privacy & Security › Full
-Disk Access); the wizard says so when such a folder is chosen.
+Disk Access); the wizard says so when such a folder is chosen. Terminals,
+commands, AI sessions and file browsers need it too: what the bridge starts
+takes its privacy identity, whichever account it runs as, so without it a shell
+reads "operation not permitted" there (a `.zshrc` that sources a file in
+Documents fails as it starts). The bridge finds out by opening macOS's privacy
+database (`/Library/Application Support/com.apple.TCC/TCC.db`), which only a
+program with Full Disk Access may open, checked again at most every 30
+seconds. When the access is missing, each session's `stream_info` carries
+`full_disk_access: false` for the portal to say so, and the log warns with the
+System Settings path.
 
 ## Folders
 
@@ -475,6 +484,15 @@ one switch covers both.
   system's order, so they stay. Linux takes far more groups than an account is
   ever in. A file browser's helper and a browser the setup opens get the same
   list.
+- **Their PATH** on macOS and Linux holds the usual folders
+  (`/opt/homebrew/bin`, `/opt/homebrew/sbin`, `/usr/local/sbin`,
+  `/usr/local/bin`, `/usr/sbin`, `/usr/bin`, `/sbin`, `/bin`) that are there,
+  owned by root or the account, and that no other account may write to. A
+  person's own account also takes one its group may write to when the account
+  is in that group: Homebrew on Apple Silicon makes `/opt/homebrew/bin`
+  writable by `admin`, which the person signed in at a Mac is usually in. A
+  `system` session never takes a folder a group may write to. The login shell
+  then adds what the account's own profile adds.
 - **A terminal** is the account's login shell (PowerShell on Windows) in a
   pseudo-terminal (`go-pty`: PTY, ConPTY on Windows), sized as ViaVeritas says
   and resized with it. It ends when the shell exits (with its exit code), when
@@ -484,15 +502,16 @@ one switch covers both.
   login shell (`sh -lc`, `powershell -Command`), its output and errors streamed
   back as they come, then its exit code; past its time (five minutes unless
   asked, an hour at most) it is stopped (`timeout`). Four at most at once.
-- When one opens, the bridge tells ViaVeritas who it runs as (`stream_info`),
-  logs it (`[remote]`), and says it on this computer's screen unless switched
-  off (`bridge sessions notices off`, or the switch "Say it on this computer's
-  screen when one starts" on the dashboard's Terminals and commands card): a
-  notification on macOS and Linux, a message box on Windows. The screen says it
-  only once the shell or the command has started: one that couldn't start
-  closes `error` with "the shell didn't start: ..." or "the command didn't
-  start: ..." and nothing is shown. Ending one ends what it started (its
-  process group).
+- When one opens, the bridge tells ViaVeritas who it runs as (`stream_info`
+  `{run_as, system}`, with `full_disk_access: false` on a Mac whose bridge lacks
+  Full Disk Access, see above), logs it (`[remote]`), and says it on this
+  computer's screen unless switched off (`bridge sessions notices off`, or the
+  switch "Say it on this computer's screen when one starts" on the dashboard's
+  Terminals and commands card): a notification on macOS and Linux, a message box
+  on Windows. The screen says it only once the shell or the command has started:
+  one that couldn't start closes `error` with "the shell didn't start: ..." or
+  "the command didn't start: ..." and nothing is shown. Ending one ends what it
+  started (its process group).
 - The log keeps who opened it, the account it runs as and the stream's id, and
   for a command only its program's name, never the command line: every account
   on the computer can read the log. Control characters in names are escaped.
@@ -667,15 +686,15 @@ browser.
 
 - The file browser is a stream of kind `files` (params `{}`), opened like a
   terminal: it carries no data, only the session's life. When it opens, the
-  bridge tells ViaVeritas who it runs as (`stream_info` with `run_as`), logs it
-  and says it on the screen as a terminal does ("… is browsing the files on this
-  computer, as …"). The dashboard and `bridge sessions list` show it with the
-  rest, and End ends it. It ends after 15 minutes without an operation or a
-  transfer moving bytes (`idle`; a transfer through storage holds it open while
-  it runs), after four hours (`max_time`), when ended here (`ended`), paused
-  (`paused`) or switched off (`feature_off`), and when someone else signs in at
-  the computer while sessions run as the person signed in (`ended`). Three at
-  most at once.
+  bridge tells ViaVeritas who it runs as (`stream_info` with `run_as`, and
+  `full_disk_access` as a terminal's), logs it and says it on the screen as a
+  terminal does ("… is browsing the files on this computer, as …"). The
+  dashboard and `bridge sessions list` show it with the rest, and End ends it.
+  It ends after 15 minutes without an operation or a transfer moving bytes
+  (`idle`; a transfer through storage holds it open while it runs), after four
+  hours (`max_time`), when ended here (`ended`), paused (`paused`) or switched
+  off (`feature_off`), and when someone else signs in at the computer while
+  sessions run as the person signed in (`ended`). Three at most at once.
 - A member's operation (`files {op, args, as_ai: false, session_id}`) names an
   open `files` stream on this bridge (`unavailable` otherwise), runs as the
   account that session runs as, and keeps it from idling. Members `stat`,

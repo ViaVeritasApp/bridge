@@ -66,12 +66,28 @@ func SecureInstallDir(dir string, _ []string, strict bool) ([]string, error) {
 		}
 		notes = append(notes, dir+" belonged to another account: it is root's again")
 	}
-	if info.Mode().Perm()&0o022 != 0 {
-		if err := os.Chmod(dir, 0o755); err != nil {
+	if err := openToReaders(dir, info); err != nil {
+		return notes, err
+	}
+	// The folder above (/opt/viaveritas) too, when it is root's: one an older bridge made 0700 keeps everyone else
+	// from the program.
+	if parent, err := os.Lstat(filepath.Dir(dir)); err == nil && os.Geteuid() == 0 && uid(parent) == 0 {
+		if err := openToReaders(filepath.Dir(dir), parent); err != nil {
 			return notes, err
 		}
 	}
 	return notes, nil
+}
+
+// openToReaders lets every account read and enter dir and nobody but its owner change it: what a member opens on the
+// computer (its files, a command's helper) runs this program as the person signed in, who must reach it. The
+// settings and keys inside keep their own modes (0600).
+func openToReaders(dir string, info os.FileInfo) error {
+	perm := info.Mode().Perm()
+	if want := (perm | 0o755) &^ 0o022; want != perm {
+		return os.Chmod(dir, want)
+	}
+	return nil
 }
 
 // SecureStateFiles has nothing to do here: SecureStateDir keeps other accounts

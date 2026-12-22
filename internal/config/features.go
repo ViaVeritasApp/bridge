@@ -48,14 +48,18 @@ const (
 	CapabilityRecording = "recording"
 )
 
+// CapabilitySettings says this version opens one of its computer's settings on
+// the screen when asked (protocol.Settings): macOS's Full Disk Access list.
+const CapabilitySettings = "settings"
+
 // Capabilities is what this version tells ViaVeritas it can do: its features,
-// updating itself, going direct and recording.
+// updating itself, going direct, recording and opening settings.
 func Capabilities() []string {
-	out := make([]string, 0, len(Built)+3)
+	out := make([]string, 0, len(Built)+4)
 	for _, f := range Built {
 		out = append(out, string(f))
 	}
-	return append(out, CapabilityUpdates, CapabilityP2P, CapabilityRecording)
+	return append(out, CapabilityUpdates, CapabilityP2P, CapabilityRecording, CapabilitySettings)
 }
 
 // Protocol is the version of what the bridge and ViaVeritas say to each other:

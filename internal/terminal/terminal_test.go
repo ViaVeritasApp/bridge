@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -264,18 +265,66 @@ func TestEndSessionsEndsTerminalsAndCommands(t *testing.T) {
 func TestSystemPathLeavesOutOthersFolders(t *testing.T) {
 	mine := t.TempDir()
 	a := &Account{UID: 0, System: true}
-	if a.ownsOrRoot(mine) && os.Geteuid() != 0 {
+	if a.trustsDir(mine) && os.Geteuid() != 0 {
 		t.Fatal("root's PATH would take a folder of another account")
 	}
 	me := &Account{UID: uint32(os.Geteuid())}
-	if !me.ownsOrRoot(mine) {
+	if !me.trustsDir(mine) {
 		t.Fatal("the account's own folder was left out")
 	}
 	if err := os.Chmod(mine, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	if me.ownsOrRoot(mine) {
+	if me.trustsDir(mine) {
 		t.Fatal("a folder anyone may change was kept")
+	}
+}
+
+// A person's PATH takes a folder their own group may write to (Homebrew's
+// /opt/homebrew/bin, group admin), never one another group or everyone may,
+// and a system session takes neither.
+func TestPersonPathTakesTheirGroupsFolder(t *testing.T) {
+	dir := t.TempDir()
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gid := info.Sys().(*syscall.Stat_t).Gid
+	uid := uint32(os.Geteuid())
+	inGroup := &Account{UID: uid, GID: gid + 1, Groups: []uint32{gid + 1, gid}}
+	primary := &Account{UID: uid, GID: gid}
+	outside := &Account{UID: uid, GID: gid + 1, Groups: []uint32{gid + 1}}
+	system := &Account{UID: uid, GID: gid, Groups: []uint32{gid}, System: true}
+	for _, c := range []struct {
+		mode os.FileMode
+		acct *Account
+		want bool
+		what string
+	}{
+		{0o755, outside, true, "a folder only its owner may change"},
+		{0o775, inGroup, true, "a folder of a group the person is in"},
+		{0o775, primary, true, "a folder of the person's own group"},
+		{0o775, outside, false, "a folder of a group the person isn't in"},
+		{0o775, system, false, "a group's folder in a system session"},
+		{0o777, inGroup, false, "a folder anyone may change"},
+		{0o757, inGroup, false, "a folder others may change"},
+	} {
+		if err := os.Chmod(dir, c.mode); err != nil {
+			t.Fatal(err)
+		}
+		if got := c.acct.trustsDir(dir); got != c.want {
+			t.Errorf("%s (%o): kept %v, want %v", c.what, c.mode, got, c.want)
+		}
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root owns the folder: another owner needs an account that isn't root")
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	other := &Account{UID: uid + 1, GID: gid, Groups: []uint32{gid}}
+	if other.trustsDir(dir) {
+		t.Error("a folder another account owns was kept")
 	}
 }
 

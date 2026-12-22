@@ -259,6 +259,7 @@ func (p *program) runForever(ctx context.Context) {
 	mon := newMonitoring(live, reports)
 	mon.run(ctx, p)
 	registerDiagnostics(live, mon, p.updater)
+	registerSettings()
 
 	logx.Info("bridge", "starting the sync loop (interval=%s)", cfg.ScanInterval())
 	p.run(func() { p.syncLoop(ctx, live) })

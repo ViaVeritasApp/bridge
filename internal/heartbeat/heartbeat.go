@@ -196,6 +196,9 @@ type beat struct {
 	// Who terminals and commands run as here, and whether its screen says when one starts.
 	RunAs          config.RunAs `json:"run_as"`
 	SessionNotices bool         `json:"session_notices"`
+	// FullDiskAccess is macOS's: without it the shells and file tools the
+	// bridge starts are kept out of Desktop, Documents and other folders.
+	FullDiskAccess *bool `json:"full_disk_access,omitempty"`
 	// The logs ViaVeritas may read here, the bridge's own first, as listed here alone.
 	LogSources []config.LogSource `json:"log_sources"`
 }
@@ -251,6 +254,7 @@ func Body(cfg config.Config) any {
 		RunAs:                 live.SessionsRunAs(),
 		SessionNotices:        live.SessionNotices(),
 		LogSources:            live.ListedLogSources(),
+		FullDiskAccess:        platform.FullDiskAccess(),
 	}
 	syncMu.Lock()
 	status := updateStatus

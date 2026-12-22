@@ -103,7 +103,7 @@ func (s *Service) serveSession(st *streams.Stream) error {
 	}
 	label, system := acct.Label(), acct.System
 	acct.Release()
-	st.Info(map[string]any{"run_as": label, "system": system})
+	terminal.Inform(st, label, system)
 
 	x := &session{stream: st, user: st.User.ID, account: label, children: map[string]bool{}}
 	x.touch()

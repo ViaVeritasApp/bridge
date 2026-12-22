@@ -63,7 +63,7 @@ func lookup(name string, system bool) (*Account, error) {
 func (a *Account) env() []string {
 	var dirs []string
 	for _, d := range []string{"/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"} {
-		if a.ownsOrRoot(d) {
+		if a.trustsDir(d) {
 			dirs = append(dirs, d)
 		}
 	}
@@ -78,15 +78,45 @@ func (a *Account) env() []string {
 	}
 }
 
-// ownsOrRoot: dir is a folder only root or the account may change, so a
-// program found there is one of theirs.
-func (a *Account) ownsOrRoot(dir string) bool {
+// trustsDir: dir is a folder whose programs may be on the account's PATH. It
+// is owned by root or the account and no other account may write to it, so a
+// program found there is one root or the account put there. A person's own
+// account also takes a folder its group may write to when the account is in
+// that group: Homebrew on Apple Silicon makes /opt/homebrew/bin
+// rwxrwxr-x with group admin, so the administrators who install with it can
+// all write there, and the person signed in at a Mac is one of them. Root's
+// sessions never take one: a group's members could put a program in front of
+// root's.
+func (a *Account) trustsDir(dir string) bool {
 	info, err := os.Stat(dir)
 	if err != nil || !info.IsDir() {
 		return false
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
-	return ok && (st.Uid == 0 || st.Uid == a.UID) && info.Mode().Perm()&0o022 == 0
+	if !ok || (st.Uid != 0 && st.Uid != a.UID) {
+		return false
+	}
+	perm := info.Mode().Perm()
+	switch {
+	case perm&0o002 != 0:
+		return false
+	case perm&0o020 == 0:
+		return true
+	default:
+		return !a.System && a.inGroup(st.Gid)
+	}
+}
+
+func (a *Account) inGroup(gid uint32) bool {
+	if gid == a.GID {
+		return true
+	}
+	for _, g := range a.Groups {
+		if g == gid {
+			return true
+		}
+	}
+	return false
 }
 
 // sysProcAttr switches to the account when the bridge may; group: the command

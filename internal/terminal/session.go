@@ -14,6 +14,8 @@ import (
 	pty "github.com/aymanbagabas/go-pty"
 
 	"bridge/internal/config"
+	"bridge/internal/logx"
+	"bridge/internal/platform"
 	"bridge/internal/streams"
 	"bridge/internal/utils"
 )
@@ -150,7 +152,7 @@ func runShell(s *streams.Stream, sh shell) error {
 		return err
 	}
 	defer acct.Release()
-	s.Info(map[string]any{"run_as": acct.Label(), "system": acct.System})
+	Inform(s, acct.Label(), acct.System)
 
 	pt, err := pty.New()
 	if err != nil {
@@ -314,7 +316,7 @@ func runCommand(s *streams.Stream, command string, timeout time.Duration, starte
 		return err
 	}
 	defer acct.Release()
-	s.Info(map[string]any{"run_as": acct.Label(), "system": acct.System})
+	Inform(s, acct.Label(), acct.System)
 
 	ctx, cancel := context.WithTimeout(s.Context(), timeout)
 	defer cancel()
@@ -362,6 +364,21 @@ func Tell(cfg config.Config, notice, record string) { tell(cfg, notice, record) 
 
 // Who names whoever opened a stream, as the notices do.
 func Who(u streams.User) string { return who(u) }
+
+// Inform sends ViaVeritas the stream's stream_info: who it runs as, and on a
+// Mac without Full Disk Access `full_disk_access: false`, since macOS then
+// keeps everything the session starts out of Desktop, Documents, Downloads,
+// iCloud Drive and other disks, and the member sees "operation not permitted"
+// with no reason given. The key is left out when the access is there or
+// unknown.
+func Inform(s *streams.Stream, runAs string, system bool) {
+	info := map[string]any{"run_as": runAs, "system": system}
+	if platform.MissingFullDiskAccess() {
+		info["full_disk_access"] = false
+		logx.Warn("remote", "stream %s: macOS keeps it out of Desktop, Documents, Downloads, iCloud Drive and other disks until %s has Full Disk Access (System Settings › Privacy & Security › Full Disk Access)", s.ID, config.InstalledBinary())
+	}
+	s.Info(info)
+}
 
 // EndSessions ends every terminal and command, an AI session's too, and every
 // file browser with its transfers: each runs as the account it started as,
