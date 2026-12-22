@@ -34,30 +34,17 @@ func helperProgram() (string, []string, error) {
 	return exe, []string{HelperCommand}, nil
 }
 
-// command is the helper for req, started as the account sessions run as now,
-// and done lets go of that account once the helper ended. A request of a
-// member's file browser (req.session) runs as that session's account or not
-// at all: the session ends when that account is no longer the one. The
+// command is the helper for req, started as the bridge's own account. The
 // helper is told to stop when ctx ends (stop), and killed helperGrace later.
-func (s *Service) command(ctx context.Context, req *helperRequest) (cmd *exec.Cmd, done func(), why *refusal) {
-	acct, err := s.resolve(s.config().SessionsRunAs())
+func (s *Service) command(ctx context.Context, req *helperRequest) (cmd *exec.Cmd, why *refusal) {
+	acct, err := s.resolve()
 	if err != nil {
-		if req.session != nil {
-			req.session.stream.Close(codeEnded, "nobody is signed in at this computer now")
-			return nil, nil, &refusal{Code: codeUnavailable, Message: err.Error()}
-		}
-		return nil, nil, &refusal{Code: protocol.CodeFileDenied, Message: err.Error()}
-	}
-	if req.session != nil && acct.Label() != req.session.account {
-		acct.Release()
-		req.session.stream.Close(codeEnded, "someone else is signed in at this computer now")
-		return nil, nil, &refusal{Code: codeUnavailable, Message: "the file browser's session ended: someone else is signed in at this computer now"}
+		return nil, &refusal{Code: protocol.CodeFileDenied, Message: err.Error()}
 	}
 	exe, args, err := s.program()
 	if err != nil {
-		acct.Release()
 		logx.Warn("files", "the file helper can't start: %v", err)
-		return nil, nil, &refusal{Code: codeError, Message: "the bridge couldn't carry it out"}
+		return nil, &refusal{Code: codeError, Message: "the bridge couldn't carry it out"}
 	}
 	req.Env = bridgeEnv()
 	cmd = exec.CommandContext(ctx, exe, args...)
@@ -68,7 +55,7 @@ func (s *Service) command(ctx context.Context, req *helperRequest) (cmd *exec.Cm
 		return nil
 	}
 	cmd.WaitDelay = helperGrace
-	return cmd, acct.Release, nil
+	return cmd, nil
 }
 
 // spawn carries out req in the helper and answers what it wrote. The helper
@@ -78,11 +65,10 @@ func (s *Service) spawn(ctx context.Context, req helperRequest, timeout time.Dur
 	req.Deadline = time.Now().Add(timeout)
 	ctx, cancel := context.WithTimeout(ctx, timeout+helperGrace)
 	defer cancel()
-	cmd, done, why := s.command(ctx, &req)
+	cmd, why := s.command(ctx, &req)
 	if why != nil {
 		return refuse(why.Code, why.Message)
 	}
-	defer done()
 	in, err := json.Marshal(req)
 	if err != nil {
 		return refuse(codeInvalid, "the request couldn't be written")
@@ -111,11 +97,10 @@ func (s *Service) spawn(ctx context.Context, req helperRequest, timeout time.Dur
 // standard input and its standard output written to out, until it exits or
 // ctx ends. A refusal before it starts is a *refusal.
 func (s *Service) spawnPipe(ctx context.Context, req helperRequest, in io.Reader, out io.Writer) error {
-	cmd, done, why := s.command(ctx, &req)
+	cmd, why := s.command(ctx, &req)
 	if why != nil {
 		return why
 	}
-	defer done()
 	head, err := json.Marshal(req)
 	if err != nil {
 		return &refusal{Code: codeInvalid, Message: "the request couldn't be written"}

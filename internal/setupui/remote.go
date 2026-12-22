@@ -9,6 +9,7 @@ import (
 	"bridge/internal/config"
 	"bridge/internal/control"
 	"bridge/internal/streams"
+	"bridge/internal/terminal"
 )
 
 // remoteFeature is a feature as the Features view shows it.
@@ -42,7 +43,7 @@ func (s *srv) handleRemote(w http.ResponseWriter, _ *http.Request) {
 		"version":   config.DefaultVersion,
 		"streams":   []streams.Info{},
 		"updates":   updates,
-		"sessions":  map[string]any{"runAs": cfg.SessionsRunAs(), "notices": cfg.SessionNotices()},
+		"sessions":  map[string]any{"runAs": terminal.RunsAs(), "notices": cfg.SessionNotices()},
 		"logSources": map[string]any{
 			"sources": cfg.ListedLogSources(), "kinds": config.LogKindsHere(), "here": cfg.Allows(config.FeatureLogs),
 			"bridgeLog": cfg.LogFile(), "windows": runtime.GOOS == "windows",
@@ -99,16 +100,6 @@ func (s *srv) handleSessionEnd(w http.ResponseWriter, r *http.Request) {
 // handleUpdateNow installs the newer version ViaVeritas offers, through `updates now`.
 func (s *srv) handleUpdateNow(w http.ResponseWriter, r *http.Request) {
 	s.runSelf(w, r, "updates", "now")
-}
-
-// handleRunAs chooses who terminals and commands run as, through `sessions run-as`.
-func (s *srv) handleRunAs(w http.ResponseWriter, r *http.Request) {
-	var req struct{ RunAs string }
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !config.RunAs(req.RunAs).Known() {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "no such choice"})
-		return
-	}
-	s.runSelf(w, r, "sessions", "run-as", req.RunAs)
 }
 
 // handleNotices chooses whether the screen says when ViaVeritas opens something, through `sessions notices`.

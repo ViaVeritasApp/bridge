@@ -1,67 +1,41 @@
 package terminal
 
 import (
-	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 	"syscall"
 
 	"golang.org/x/sys/windows"
 
-	"bridge/internal/config"
+	"bridge/internal/platform"
 )
 
-// Resolve is the account sessions run as now: SYSTEM (what the service runs
-// as), or the person signed in at the console, whose identity the service
-// takes from Windows (WTSQueryUserToken) without a password.
-func Resolve(runAs config.RunAs) (*Account, error) {
-	shell := powershell()
-	if runAs == config.RunAsSystem {
-		return &Account{Name: "SYSTEM", System: true, Home: os.Getenv("SystemRoot"), Shell: shell}, nil
+// Resolve is the account sessions run as: the bridge's own (SYSTEM for the
+// service), so a session gets exactly the rights the bridge has.
+func Resolve() (*Account, error) {
+	a := &Account{Shell: powershell(), System: platform.Current().IsAdmin()}
+	if u, err := user.Current(); err == nil {
+		a.Name, a.Home = u.Username, u.HomeDir
 	}
-	session := windows.WTSGetActiveConsoleSessionId()
-	if session == 0xFFFFFFFF {
-		return nil, ErrNobody
-	}
-	var token windows.Token
-	if err := windows.WTSQueryUserToken(session, &token); err != nil {
-		if err == windows.ERROR_NO_TOKEN {
-			return nil, ErrNobody
-		}
-		return nil, fmt.Errorf("the signed-in person's identity couldn't be taken: %w", err)
-	}
-	a := &Account{Shell: shell, token: uintptr(token)}
-	if tu, err := token.GetTokenUser(); err == nil {
-		if name, domain, _, err := tu.User.Sid.LookupAccount(""); err == nil {
-			a.Name = name
-			if domain != "" {
-				a.Name = domain + `\` + name
-			}
-		}
-	}
-	if home, err := token.GetUserProfileDirectory(); err == nil {
-		a.Home = home
+	if tu, err := windows.GetCurrentProcessToken().GetTokenUser(); err == nil && tu.User.Sid.IsWellKnown(windows.WinLocalSystemSid) {
+		a.Name, a.Home = "SYSTEM", os.Getenv("SystemRoot")
 	}
 	if a.Name == "" {
-		a.Name = "the signed-in person"
+		a.Name = "the bridge's account"
+	}
+	if a.Home == "" {
+		a.Home = os.Getenv("SystemRoot")
 	}
 	return a, nil
 }
 
-// Release closes the token taken from Windows.
-func (a *Account) Release() {
-	if a.token != 0 {
-		_ = windows.Token(a.token).Close()
-		a.token = 0
-	}
-}
-
-// env: nil lets Windows build the account's own (CreateEnvironmentBlock, for a token).
+// env: nil gives the command the bridge's own environment.
 func (a *Account) env() []string { return nil }
 
-// sysProcAttr runs as the account's token, without a window of its own.
+// sysProcAttr: no window of its own.
 func (a *Account) sysProcAttr(_ bool) *syscall.SysProcAttr {
-	return &syscall.SysProcAttr{Token: syscall.Token(a.token), HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
+	return &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 }
 
 func (a *Account) shellArgs() []string { return []string{"-NoLogo"} }

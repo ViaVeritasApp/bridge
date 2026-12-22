@@ -112,8 +112,8 @@ bridge, never a second one:
   working where it is, on the settings beside it while only administrators can
   change them. `sudo ./bridge install --migrate-from <that folder>` brings in
   its pairing, synced folders, file index and certificate. Its remote features,
-  who sessions run as, the logs it shares and its notices start from their
-  defaults, to be chosen again. A folder or a `config.json` another account
+  the logs it shares and its notices start from their defaults, to be chosen
+  again. A folder or a `config.json` another account
   could change is refused.
 
 macOS keeps background services out of Desktop, Documents, Downloads, iCloud
@@ -245,7 +245,6 @@ overrides the config location for any command.
 | `features list\|enable\|disable <feature>` | Its features: this computer's switch, ViaVeritas's, and whether each runs. |
 | `pause` / `resume` | Pause or resume all remote access. |
 | `sessions list\|end <id>` | What ViaVeritas has open on this computer now, and ending it. |
-| `sessions run-as user\|system` | Who terminals and commands run as (see "Terminals and commands"). |
 | `sessions notices on\|off` | Whether this computer's screen says when one starts. |
 | `update` | Install the latest release now, whether or not the service runs, a developer's build replaced too (see "Updates"). |
 | `updates [now]` | Whether a newer version is out, and have the service update to it now (see "Updates"). |
@@ -392,7 +391,8 @@ the speedtest), never the LAN, and only while its feature runs.
   which it answers `timeout`. `agent.health` always runs; the others need
   `inventory` (`feature_off` otherwise).
   - `agent.health`: version, protocol, system, when the bridge started, since
-    when the connection is up and how often it reconnected, `run_as`, every
+    when the connection is up and how often it reconnected, `run_as`
+    (`system` when the bridge runs as root or an administrator, else `user`), every
     feature's effective switch, an update under way, and the metrics and
     telemetry waiting to be sent.
   - `inventory.collect`: collects the inventory now and sends it when its hash
@@ -469,14 +469,12 @@ feature `terminal` (off here until switched on, and held by `bridge pause`): a
 shell and a command both run anything on the computer as the same account, so
 one switch covers both.
 
-- **Who they run as** is this computer's choice (`run_as`; `bridge sessions
-  run-as user|system`, or the dashboard): the person signed in at it (`user`,
-  the default: on macOS the owner of the console, on Linux logind's active local
-  session, on Windows the console session's user, whose identity the service
-  takes from Windows with `WTSQueryUserToken`), or its administrator (`system`:
-  root, or SYSTEM). The bridge never keeps a password; with `user` and nobody
-  signed in, a session is refused before it opens (`unavailable`). A bridge not
-  running as root (a developer's run) runs them as itself.
+- **They run as the bridge's own account**: root, or SYSTEM on Windows, for
+  the installed service; the account that started it for a bridge run without
+  administrator rights. Nobody has to be signed in at the computer, and the
+  bridge never switches to another account. Heartbeats and `agent.health` say
+  which kind it is (`run_as`: `system` with administrator rights, else `user`),
+  and the dashboard shows it.
 - **The account's groups** go with it: its primary group first, then the others
   in the order the system lists them, each once. macOS starts a process with 16
   groups at most and refuses to start it at all with more, so an account in
@@ -490,8 +488,8 @@ one switch covers both.
   owned by root or the account, and that no other account may write to. A
   person's own account also takes one its group may write to when the account
   is in that group: Homebrew on Apple Silicon makes `/opt/homebrew/bin`
-  writable by `admin`, which the person signed in at a Mac is usually in. A
-  `system` session never takes a folder a group may write to. The login shell
+  writable by `admin`, which a Mac's own people are usually in. Root's
+  sessions never take a folder a group may write to. The login shell
   then adds what the account's own profile adds.
 - **A terminal** is the account's login shell (PowerShell on Windows) in a
   pseudo-terminal (`go-pty`: PTY, ConPTY on Windows), sized as ViaVeritas says
@@ -531,8 +529,8 @@ bridge and an AI assistant the member connected over MCP works in it.
 
 - **The shell** (`ai_shell {session_id, armed_by, reason, ends_at,
   window_seconds, idle_seconds, max_output_bytes}`) is a terminal as a member's
-  (see "Terminals and commands": the same account, environment and refusal while
-  nobody is signed in), 120 by 40 until resized. `window_seconds` and
+  (see "Terminals and commands": the same account and environment), 120 by 40
+  until resized. `window_seconds` and
   `max_output_bytes` are what remains of the session's: the API opens the shell
   again for the same session when its host or the connection was lost. The bridge
   checks the params (`invalid`: a window of four hours at most, an idle time of a
@@ -551,8 +549,7 @@ bridge and an AI assistant the member connected over MCP works in it.
   for the same session says nothing new. The log keeps who armed it, the
   account, the session and the stream, never the reason, and for a command only
   its program's name.
-- A session ended on this computer (End, pausing, changing who sessions run as)
-  stays ended: a shell ViaVeritas opens for it again is refused (`ended`), even
+- A session ended on this computer (End, pausing) stays ended: a shell ViaVeritas opens for it again is refused (`ended`), even
   when the close never reached ViaVeritas, and its commands, file operations and
   transfers stop.
 - Every command, file operation (`files {as_ai: true, session_id}`) and transfer
@@ -693,8 +690,7 @@ browser.
   It ends after 15 minutes without an operation or a transfer moving bytes
   (`idle`; a transfer through storage holds it open while it runs), after four
   hours (`max_time`), when ended here (`ended`), paused (`paused`) or switched
-  off (`feature_off`), and when someone else signs in at the computer while
-  sessions run as the person signed in (`ended`). Three at most at once.
+  off (`feature_off`). Three at most at once.
 - A member's operation (`files {op, args, as_ai: false, session_id}`) names an
   open `files` stream on this bridge (`unavailable` otherwise), runs as the
   account that session runs as, and keeps it from idling. Members `stat`,
@@ -737,17 +733,13 @@ browser.
   the answer follows), or follow the request on its input.
 
 - Each operation runs in a helper, the bridge's own program started again
-  (`bridge remote-files`, hidden), as the account terminals run as (`run_as`,
-  see "Terminals and commands"): its uid, gid and groups on macOS and Linux, the
-  signed-in person's token on Windows, or root and SYSTEM with `system`. It
-  reaches only what that account may, the bridge's own folders included, and
-  with `user` and nobody signed in it is refused (`file-denied`). The helper
-  gets a clean environment and `/` as its folder (the account's home on
+  (`bridge remote-files`, hidden), as the bridge's own account, as terminals
+  are (see "Terminals and commands"). It reaches only what that account may.
+  The helper gets a clean environment and `/` as its folder (the account's home on
   Windows), and stops by itself at its time (`timeout`): 20 seconds for `find`
   and `grep`, 30 for the others; a file coming from storage has a minute plus a
   second for every 512 KiB, any other transfer 30 minutes, the most any has.
-  Changing who sessions run as, switching the feature off or pausing stops what
-  runs: the helper is sent SIGTERM, stops and takes its temporary file away, and
+  Switching the feature off or pausing stops what runs: the helper is sent SIGTERM, stops and takes its temporary file away, and
   is killed 3 seconds later if it hasn't. Windows can't ask it to stop, so its
   temporary file is marked to be deleted until it is put in place, and Windows
   takes it away when the helper is killed.

@@ -6,8 +6,7 @@ import (
 	"bridge/internal/terminal"
 )
 
-// helperEnv: nil has Windows build the signed-in person's own environment
-// from their token, or gives SYSTEM the service's.
+// helperEnv: nil gives the helper the bridge's own environment.
 func helperEnv(*terminal.Account) []string { return nil }
 
 func helperDir(a *terminal.Account) string {

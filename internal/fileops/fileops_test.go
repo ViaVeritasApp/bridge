@@ -196,20 +196,21 @@ func TestEnforceStopsWhatRuns(t *testing.T) {
 	}
 }
 
-func TestNobodySignedIn(t *testing.T) {
+func TestNoAccount(t *testing.T) {
 	var cfg atomic.Pointer[config.Config]
 	on := filesOn()
 	cfg.Store(&on)
 	s := New(func() config.Config { return *cfg.Load() })
 	s.aiWork = aiOpen
-	s.resolve = func(config.RunAs) (*terminal.Account, error) { return nil, terminal.ErrNobody }
+	noAccount := errors.New("the account couldn't be read")
+	s.resolve = func() (*terminal.Account, error) { return nil, noAccount }
 	s.program = func() (string, []string, error) {
-		t.Fatal("the helper started with nobody to run it as")
+		t.Fatal("the helper started with no account to run it as")
 		return "", nil, nil
 	}
 	raw, _ := s.Files(context.Background(), statRequest()).(json.RawMessage)
 	var a protocol.FilesAnswer
-	if err := json.Unmarshal(raw, &a); err != nil || a.OK || a.Code != protocol.CodeFileDenied || a.Message != terminal.ErrNobody.Error() {
+	if err := json.Unmarshal(raw, &a); err != nil || a.OK || a.Code != protocol.CodeFileDenied || a.Message != noAccount.Error() {
 		t.Fatalf("answer %s", raw)
 	}
 }

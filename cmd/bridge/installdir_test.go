@@ -64,7 +64,7 @@ func TestMigrateStateKeepsOnlyThePairingAndFolders(t *testing.T) {
 	if len(cfg.Folders) != 1 || cfg.Folders[0].Name != "Scans" || cfg.Folders[0].Real == "" {
 		t.Errorf("folders %+v", cfg.Folders)
 	}
-	if cfg.Features != nil || cfg.RunAs != "" || cfg.HideSessionNotices || cfg.LogSources != nil {
+	if cfg.Features != nil || cfg.HideSessionNotices || cfg.LogSources != nil {
 		t.Errorf("what it let ViaVeritas do came along: %+v", cfg)
 	}
 	for _, name := range []string{"index.txt", "tls/cert.pem"} {

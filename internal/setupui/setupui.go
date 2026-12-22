@@ -111,7 +111,6 @@ func (s *srv) routes() *http.ServeMux {
 	mux.HandleFunc("/api/pause", s.guard(s.handlePause))
 	mux.HandleFunc("/api/sessions/end", s.guard(s.handleSessionEnd))
 	mux.HandleFunc("/api/updates/now", s.guard(s.handleUpdateNow))
-	mux.HandleFunc("/api/sessions/run-as", s.guard(s.handleRunAs))
 	mux.HandleFunc("/api/sessions/notices", s.guard(s.handleNotices))
 	mux.HandleFunc("/api/logs/add", s.guard(s.handleLogAdd))
 	mux.HandleFunc("/api/logs/remove", s.guard(s.handleLogRemove))

@@ -133,7 +133,7 @@
   .btn.loading .ic{display:none}
   .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
   .row.end{justify-content:flex-end}
-  label.fld{display:block;font-size:13px;font-weight:500;margin:0 0 6px}
+  .fld{display:block;font-size:13px;font-weight:500;margin:0 0 6px}
   input[type=text]{width:100%;font:inherit;height:36px;padding:0 12px;border:1px solid var(--input);border-radius:var(--radius-lg);background:var(--card);color:var(--foreground)}
   input[type=text]::placeholder{color:var(--muted-foreground)}
   input[type=text]:focus-visible{outline:2px solid var(--primary);outline-offset:0}
@@ -473,12 +473,8 @@
         <h2 data-i18n="ss_h">Terminals and commands</h2>
         <p class="sub" data-i18n="ss_p">What ViaVeritas opens on this computer, once Terminal is on above. It never keeps a password: it runs as who you choose here.</p>
         <div class="grid2">
-          <div><label class="fld" id="ssRunAsLabel" data-i18n="ss_runas">They run as</label>
-            <div class="segmented" id="ssRunAs" role="group" aria-labelledby="ssRunAsLabel">
-              <button type="button" data-runas="user" aria-pressed="true" data-i18n="ss_user">The person signed in</button>
-              <button type="button" data-runas="system" aria-pressed="false" data-i18n="ss_system">The administrator</button>
-            </div>
-            <p class="muted" id="ssRunAsHint" style="margin:8px 0 0;font-size:13px"></p></div>
+          <div><span class="fld" data-i18n="ss_runas">They run as</span>
+            <p class="muted" id="ssRunAsHint" style="margin:0;font-size:13px"></p></div>
           <div><label class="switch" style="margin-top:26px"><input type="checkbox" id="ssNotices"><span data-i18n="ss_notices">Say it on this computer's screen when one starts</span></label></div>
         </div>
       </div>
@@ -664,10 +660,9 @@ const T={
     toast_up_started:"Updating: the bridge starts again with the new version in a minute or two.",
     kind_echo:"Connection test", kind_terminal:"Terminal", kind_exec:"Command",
     feat_terminal:"Terminal", feat_terminal_d:"Lets ViaVeritas open a terminal on this computer (three at most, each ending after 15 minutes idle) and run commands on it (an hour each at most). What they show is kept in ViaVeritas; what is typed isn't.",
-    ss_h:"Terminals and commands", ss_p:"What ViaVeritas opens on this computer, once Terminal is on above. It never keeps a password: it runs as who you choose here.",
-    ss_runas:"They run as", ss_user:"The person signed in", ss_system:"The administrator", ss_notices:"Say it on this computer's screen when one starts",
-    ss_user_hint:"As whoever is signed in at this computer, with their rights. While nobody is, nothing opens.", ss_system_hint:"As root (SYSTEM on Windows): everything on this computer, whoever is signed in.",
-    ss_system_confirm:"Run what ViaVeritas opens as this computer's administrator? It can then change anything on it.",
+    ss_h:"Terminals and commands", ss_p:"What ViaVeritas opens on this computer, once Terminal is on above. It runs as the bridge's own account, so nobody has to be signed in here.",
+    ss_runas:"They run as", ss_notices:"Say it on this computer's screen when one starts",
+    ss_user_hint:"The account the bridge runs as, with that account's rights.", ss_system_hint:"The administrator (root, or SYSTEM on Windows), the account the bridge runs as: everything on this computer."
     feat_proxy:"Connections", feat_proxy_d:"Lets ViaVeritas reach anything this computer can: a web address, or a connection to a port, on its network or beyond. Switch it off to stop it.",
     kind_http:"Web request", kind_tcp:"Connection",
     feat_files_remote:"Files on this computer", feat_files_remote_d:"Lets ViaVeritas read, find, search and change files on this computer, and copy files to and from it, as the account terminals run as (chosen below): whatever that account can reach. Members browse its folders in a file browser, which can also make, rename, move and delete files and folders; it ends after 15 minutes idle, and this computer's screen says when one opens.",
@@ -853,10 +848,9 @@ const T={
     toast_up_started:"Ενημέρωση: το bridge ξεκινά ξανά με τη νέα έκδοση σε ένα με δύο λεπτά.",
     kind_echo:"Δοκιμή σύνδεσης", kind_terminal:"Τερματικό", kind_exec:"Εντολή",
     feat_terminal:"Τερματικό", feat_terminal_d:"Επιτρέπει στη ViaVeritas να ανοίγει τερματικό σε αυτόν τον υπολογιστή (έως τρία, το καθένα κλείνει μετά από 15 λεπτά αδράνειας) και να εκτελεί εντολές σε αυτόν (μία ώρα η καθεμία το πολύ). Ό,τι δείχνουν κρατιέται στη ViaVeritas· ό,τι πληκτρολογείται όχι.",
-    ss_h:"Τερματικά και εντολές", ss_p:"Ό,τι ανοίγει η ViaVeritas σε αυτόν τον υπολογιστή, όταν το Τερματικό είναι ενεργό παραπάνω. Δεν κρατά ποτέ κωδικό: τρέχει ως όποιον επιλέξετε εδώ.",
-    ss_runas:"Τρέχουν ως", ss_user:"Το άτομο που έχει συνδεθεί", ss_system:"Ο διαχειριστής", ss_notices:"Να το λέει στην οθόνη αυτού του υπολογιστή όταν ξεκινά",
-    ss_user_hint:"Ως όποιον έχει συνδεθεί σε αυτόν τον υπολογιστή, με τα δικαιώματά του. Όσο δεν έχει συνδεθεί κανείς, δεν ανοίγει τίποτα.", ss_system_hint:"Ως root (SYSTEM στα Windows): τα πάντα σε αυτόν τον υπολογιστή, όποιος κι αν έχει συνδεθεί.",
-    ss_system_confirm:"Να τρέχει ό,τι ανοίγει η ViaVeritas ως διαχειριστής αυτού του υπολογιστή; Θα μπορεί τότε να αλλάξει τα πάντα σε αυτόν.",
+    ss_h:"Τερματικά και εντολές", ss_p:"Ό,τι ανοίγει η ViaVeritas σε αυτόν τον υπολογιστή, όταν το Τερματικό είναι ενεργό παραπάνω. Τρέχει με τον λογαριασμό του ίδιου του bridge, οπότε δεν χρειάζεται να έχει συνδεθεί κανείς εδώ.",
+    ss_runas:"Τρέχουν ως", ss_notices:"Να το λέει στην οθόνη αυτού του υπολογιστή όταν ξεκινά",
+    ss_user_hint:"Ο λογαριασμός με τον οποίο τρέχει το bridge, με τα δικαιώματα αυτού του λογαριασμού.", ss_system_hint:"Ο διαχειριστής (root, ή SYSTEM στα Windows), ο λογαριασμός με τον οποίο τρέχει το bridge: τα πάντα σε αυτόν τον υπολογιστή."
     feat_proxy:"Συνδέσεις", feat_proxy_d:"Επιτρέπει στη ViaVeritas να φτάνει σε οτιδήποτε φτάνει αυτός ο υπολογιστής: μια διεύθυνση web ή μια σύνδεση σε θύρα, στο δίκτυό του ή πέρα από αυτό. Απενεργοποιήστε το για να σταματήσει.",
     kind_http:"Αίτημα web", kind_tcp:"Σύνδεση",
     feat_files_remote:"Αρχεία του υπολογιστή", feat_files_remote_d:"Επιτρέπει στη ViaVeritas να διαβάζει, να βρίσκει, να αναζητά και να αλλάζει αρχεία σε αυτόν τον υπολογιστή, και να αντιγράφει αρχεία προς και από αυτόν, ως ο λογαριασμός με τον οποίο τρέχουν τα τερματικά (επιλέγεται παρακάτω): ό,τι φτάνει αυτός ο λογαριασμός. Τα μέλη περιηγούνται στους φακέλους του με την περιήγηση αρχείων, η οποία μπορεί επίσης να δημιουργεί, να μετονομάζει, να μετακινεί και να διαγράφει αρχεία και φακέλους· κλείνει μετά από 15 λεπτά αδράνειας, και η οθόνη αυτού του υπολογιστή το λέει όταν ανοίγει μία.",
@@ -1423,17 +1417,9 @@ $('#upNow').onclick=async()=>{ if(await run($('#upNow'),'/api/updates/now',{},'t
 // Who terminals and commands run as, and whether the screen says when one starts.
 function renderSessions(){
   const s=R.sessions; if(!s)return;
-  $$('#ssRunAs button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.runas===s.runAs)));
   $('#ssRunAsHint').textContent=t(s.runAs==='system'?'ss_system_hint':'ss_user_hint');
   $('#ssNotices').checked=!!s.notices;
 }
-$$('#ssRunAs button').forEach(b=>b.onclick=async()=>{
-  const runAs=b.dataset.runas; if(!R||!R.sessions||R.sessions.runAs===runAs)return;
-  if(runAs==='system'&&!confirm(t('ss_system_confirm')))return;
-  try{ await api('/api/sessions/run-as',{runAs}); toast(t('toast_saved')); }
-  catch(e){ toast(e.message||String(e),true); }
-  finally{ await loadRemote(); pollLogs(); }
-});
 $('#ssNotices').onchange=async()=>{
   const el=$('#ssNotices'), on=el.checked; el.disabled=true;
   try{ await api('/api/sessions/notices',{on}); toast(t('toast_saved')); }

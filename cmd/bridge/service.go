@@ -188,11 +188,8 @@ func (p *program) runForever(ctx context.Context) {
 		if !reflect.DeepEqual(old.Folders, next.Folders) || old.Effective(config.FeatureFiles) != next.Effective(config.FeatureFiles) {
 			watch.Nudge()
 		}
-		if old.SessionsRunAs() != next.SessionsRunAs() {
-			terminal.EndSessions(streams.Default)
-		}
 		if config.SwitchesChanged(old, next) || !reflect.DeepEqual(old.Folders, next.Folders) ||
-			old.SessionsRunAs() != next.SessionsRunAs() || old.SessionNotices() != next.SessionNotices() ||
+			old.SessionNotices() != next.SessionNotices() ||
 			!reflect.DeepEqual(old.LogSources, next.LogSources) {
 			heartbeat.Nudge()
 		}
@@ -227,7 +224,7 @@ func (p *program) runForever(ctx context.Context) {
 	// The logs this computer lets ViaVeritas read, live.
 	logs.Register(streams.Default, live.Get)
 	// File operations and transfers from ViaVeritas, and members' file
-	// browsers, as the account sessions run as.
+	// browsers, as the bridge's own account.
 	fileops.Register(live, streams.Default)
 	// Terminals, commands, logs and the file browser's files that go direct to
 	// the browser, and the sessions the bridge records itself, uploaded

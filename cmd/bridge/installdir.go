@@ -149,7 +149,7 @@ func migrateState(from string) error {
 		if old.BridgePort != 0 {
 			c.BridgePort = old.BridgePort
 		}
-		c.Features, c.PortalFeatures, c.RunAs, c.LogSources, c.HideSessionNotices = nil, nil, "", nil, false
+		c.Features, c.PortalFeatures, c.LogSources, c.HideSessionNotices = nil, nil, nil, false
 		c.Folders, left = nil, nil
 		for _, f := range folders {
 			next, _, err := c.AddFolder(f.Path, f.Name)
@@ -167,7 +167,7 @@ func migrateState(from string) error {
 	for _, l := range left {
 		logx.Warn("bridge", "left out the synced folder %s: add it again with `bridge folder add` once it can be", l)
 	}
-	logx.Ok("bridge", "brought the pairing and %d synced folder(s) from %s: remote features, run_as, log sources and notices start from their defaults",
+	logx.Ok("bridge", "brought the pairing and %d synced folder(s) from %s: remote features, log sources and notices start from their defaults",
 		len(cfg.Folders), from)
 	return nil
 }

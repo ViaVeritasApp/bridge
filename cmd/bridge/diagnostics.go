@@ -11,6 +11,7 @@ import (
 	"bridge/internal/protocol"
 	"bridge/internal/selfupdate"
 	"bridge/internal/telemetry"
+	"bridge/internal/terminal"
 )
 
 // processStarted is close enough to when the process started: package
@@ -49,7 +50,7 @@ func agentHealth(cfg config.Config, m *monitoring, updater *selfupdate.Manager) 
 		Arch:       config.ReleaseArch(),
 		StartedAt:  processStarted,
 		Reconnects: gateway.Reconnects(),
-		RunAs:      string(cfg.SessionsRunAs()),
+		RunAs:      string(terminal.RunsAs()),
 		Features:   map[string]bool{},
 		Queued:     protocol.HealthQueued{Metrics: m.reports.QueuedSamples(), Telemetry: len(telemetry.Default.Pending())},
 	}

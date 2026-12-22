@@ -167,7 +167,7 @@ func TestAIShellRunsAsATerminal(t *testing.T) {
 		t.Fatalf("open: %+v", a)
 	}
 	info := sock.await(t, "stream_info", "s1", 5*time.Second)
-	acct, _ := Resolve(config.RunAsUser)
+	acct, _ := Resolve()
 	if info["run_as"] != acct.Label() {
 		t.Errorf("runs as %v, want %s", info["run_as"], acct.Label())
 	}
@@ -426,11 +426,6 @@ func TestEndingASessionHere(t *testing.T) {
 	waitRefused(t, reg, "p3", "pause-1")
 	if a := open(t, reg, "p4", streams.KindAIShell, shellParams("pause-2", nil)); !a.OK {
 		t.Fatalf("another session after resuming: %+v", a)
-	}
-
-	EndSessions(reg)
-	if closed := sock.await(t, "stream_close", "p4", 5*time.Second); closed["code"] != streams.CodeEnded {
-		t.Fatalf("changing the account closed it with %v", closed)
 	}
 }
 

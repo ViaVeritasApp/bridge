@@ -10,12 +10,8 @@ import (
 	pty "github.com/aymanbagabas/go-pty"
 )
 
-// prepareTTY gives the account the terminal it will run in, its group left as
-// it is, and keeps everyone else from writing into it.
-func prepareTTY(pt pty.Pty, a *Account) {
-	if a.switchTo {
-		_ = os.Chown(pt.Name(), int(a.UID), -1)
-	}
+// prepareTTY keeps every other account from writing into the terminal.
+func prepareTTY(pt pty.Pty, _ *Account) {
 	_ = os.Chmod(pt.Name(), 0o600)
 }
 

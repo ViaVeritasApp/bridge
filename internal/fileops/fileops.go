@@ -61,7 +61,7 @@ type Service struct {
 	// run carries out one request in the helper, answering its JSON.
 	run func(ctx context.Context, req helperRequest, timeout time.Duration) json.RawMessage
 
-	resolve func(config.RunAs) (*terminal.Account, error)
+	resolve func() (*terminal.Account, error)
 	program func() (string, []string, error)
 
 	// aiWork says whether work of an AI session may run now (terminal.AIWork).
@@ -80,7 +80,7 @@ type Service struct {
 	sessions map[string]*session
 }
 
-// New is a Service reading this computer's switches and run_as from cfg.
+// New is a Service reading this computer's switches from cfg.
 func New(cfg func() config.Config) *Service {
 	s := &Service{
 		config: cfg, resolve: terminal.Resolve, program: helperProgram, aiWork: terminal.AIWork,
@@ -92,8 +92,7 @@ func New(cfg func() config.Config) *Service {
 }
 
 // Register answers files and transfer asks, offers the file
-// browser's streams on reg, and stops what runs once files_remote stops or
-// the account sessions run as changes.
+// browser's streams on reg, and stops what runs once files_remote stops.
 func Register(live *config.Live, reg *streams.Registry) *Service {
 	s := New(live.Get)
 	live.OnChange(s.Enforce)
@@ -215,18 +214,13 @@ func (s *Service) Transfer(ctx context.Context, data json.RawMessage) any {
 	})
 }
 
-// Enforce stops what runs once files_remote may no longer, or once the
-// account sessions run as changes.
-func (s *Service) Enforce(old, next config.Config) {
-	var why *refusal
-	if code, msg := streams.Refuses(next, config.FeatureFilesRemote); code != "" {
-		why = &refusal{Code: code, Message: msg}
-	} else if old.SessionsRunAs() != next.SessionsRunAs() {
-		why = &refusal{Code: codeEnded, Message: "this computer changed the account sessions run as"}
-	}
-	if why == nil {
+// Enforce stops what runs once files_remote may no longer.
+func (s *Service) Enforce(_, next config.Config) {
+	code, msg := streams.Refuses(next, config.FeatureFilesRemote)
+	if code == "" {
 		return
 	}
+	why := &refusal{Code: code, Message: msg}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, w := range s.running {

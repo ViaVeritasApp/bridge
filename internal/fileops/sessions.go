@@ -45,12 +45,11 @@ var (
 )
 
 // session is a member's file browser: a files stream that carries no data.
-// Its operations run as the account it opened as, and keep it from idling.
+// Its operations keep it from idling.
 type session struct {
-	stream  *streams.Stream
-	user    string
-	account string
-	last    atomic.Int64
+	stream *streams.Stream
+	user   string
+	last   atomic.Int64
 	// busy counts the transfers through storage running for it.
 	busy atomic.Int32
 
@@ -81,14 +80,11 @@ func (s *Service) session(id string) *session {
 	return x
 }
 
-// checkSession refuses a file browser before it opens when there is nobody to run it as.
+// checkSession refuses a file browser before it opens when the system can't
+// say which account the bridge runs as.
 func (s *Service) checkSession(streams.Open) error {
-	acct, err := s.resolve(s.config().SessionsRunAs())
-	if err != nil {
-		return err
-	}
-	acct.Release()
-	return nil
+	_, err := s.resolve()
+	return err
 }
 
 // serveSession holds a member's file browser open: it says who it runs as,
@@ -97,15 +93,14 @@ func (s *Service) checkSession(streams.Open) error {
 // (CodeTooLong).
 func (s *Service) serveSession(st *streams.Stream) error {
 	cfg := s.config()
-	acct, err := s.resolve(cfg.SessionsRunAs())
+	acct, err := s.resolve()
 	if err != nil {
 		return err
 	}
 	label, system := acct.Label(), acct.System
-	acct.Release()
 	terminal.Inform(st, label, system)
 
-	x := &session{stream: st, user: st.User.ID, account: label, children: map[string]bool{}}
+	x := &session{stream: st, user: st.User.ID, children: map[string]bool{}}
 	x.touch()
 	s.smu.Lock()
 	s.sessions[st.ID] = x

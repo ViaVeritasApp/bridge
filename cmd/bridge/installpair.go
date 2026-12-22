@@ -53,7 +53,7 @@ func newInstallCmd() *cobra.Command {
 		RunE:  runInstall,
 	}
 	cmd.Flags().Bool("force", false, "replace an installed bridge even when it is newer")
-	cmd.Flags().String("migrate-from", "", "bring in the pairing and synced folders of a bridge set up in this folder; its remote features, run_as, log sources and notices start from their defaults")
+	cmd.Flags().String("migrate-from", "", "bring in the pairing and synced folders of a bridge set up in this folder; its remote features, log sources and notices start from their defaults")
 	cmd.Flags().String("pair", "", "then claim this pairing code, unless the installed bridge is paired already (exit 3)")
 	cmd.Flags().String("api-url", "", "with --pair: API base URL (default "+config.Defaults().APIBaseURL+")")
 	cmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return &exitError{exitUsage, err} })

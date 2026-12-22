@@ -165,13 +165,13 @@ func newBrowser(t *testing.T) *browser {
 	get := func() config.Config { return *b.cfg.Load() }
 	b.s = New(get)
 	b.s.aiWork = aiOpen
-	b.s.resolve = func(config.RunAs) (*terminal.Account, error) { return &terminal.Account{Name: "tester"}, nil }
+	b.s.resolve = func() (*terminal.Account, error) { return &terminal.Account{Name: "tester"}, nil }
 	b.s.run = func(ctx context.Context, req helperRequest, _ time.Duration) json.RawMessage {
 		b.runs.Add(1)
 		if req.session == nil {
 			return okAnswer
 		}
-		raw, _ := json.Marshal(protocol.FilesAnswer{OK: true, Result: map[string]string{"account": req.session.account}})
+		raw, _ := json.Marshal(protocol.FilesAnswer{OK: true, Result: map[string]string{"session": req.session.stream.ID}})
 		return raw
 	}
 	b.s.pipe = func(ctx context.Context, req helperRequest, in io.Reader, out io.Writer) error {
@@ -244,8 +244,8 @@ func TestMemberOpsNeedTheirSession(t *testing.T) {
 	x := b.open(t, "f1", "u1")
 	x.last.Store(time.Now().Add(-time.Hour).UnixNano())
 	raw, _ := b.s.Files(ctx, member(protocol.FileStat, stat, "f1")).(json.RawMessage)
-	if !strings.Contains(string(raw), `"account":"tester"`) {
-		t.Fatalf("answer %s: not run as the session's account", raw)
+	if !strings.Contains(string(raw), `"session":"f1"`) {
+		t.Fatalf("answer %s: not run in its session", raw)
 	}
 	if time.Since(time.Unix(0, x.last.Load())) > time.Minute {
 		t.Fatal("the operation didn't touch its session")
@@ -411,20 +411,6 @@ func TestASessionIdlesAndEnds(t *testing.T) {
 	b.open(t, "f2", "u1")
 	if got := b.sock.closed(t, "f2"); got != streams.CodeTooLong {
 		t.Fatalf("closed %q, want %q", got, streams.CodeTooLong)
-	}
-}
-
-func TestASessionEndsWhenItsAccountGoes(t *testing.T) {
-	b := newBrowser(t)
-	x := b.open(t, "f1", "u1")
-	b.s.resolve = func(config.RunAs) (*terminal.Account, error) { return &terminal.Account{Name: "someone-else"}, nil }
-	var req helperRequest
-	req.session = x
-	if _, _, why := b.s.command(context.Background(), &req); why == nil || why.Code != codeUnavailable {
-		t.Fatalf("refusal %+v", why)
-	}
-	if got := b.sock.closed(t, "f1"); got != streams.CodeEnded {
-		t.Fatalf("closed %q", got)
 	}
 }
 

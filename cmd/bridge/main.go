@@ -123,12 +123,6 @@ func main() {
 		RunE:  runSessionsEnd,
 	})
 	sessionsCmd.AddCommand(&cobra.Command{
-		Use:   "run-as <user|system>",
-		Short: "Run terminals and commands from ViaVeritas as the person signed in here (user) or the administrator (system)",
-		Args:  cobra.ExactArgs(1),
-		RunE:  runSessionsRunAs,
-	})
-	sessionsCmd.AddCommand(&cobra.Command{
 		Use:   "notices <on|off>",
 		Short: "Say on this computer's screen when ViaVeritas opens a terminal or runs a command",
 		Args:  cobra.ExactArgs(1),

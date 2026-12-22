@@ -14,44 +14,29 @@ import (
 	"syscall"
 	"time"
 
-	"bridge/internal/config"
 	"bridge/internal/platform"
 )
 
-// Resolve is the account sessions run as now. A bridge that isn't root (a
-// developer's run) can't switch: it runs them as itself.
-func Resolve(runAs config.RunAs) (*Account, error) {
-	if os.Geteuid() != 0 {
-		u, err := user.Current()
-		if err != nil {
-			return nil, err
-		}
-		return lookup(u.Username, false)
-	}
-	if runAs == config.RunAsSystem {
-		return lookup("root", true)
-	}
-	name, err := consoleUser()
+// Resolve is the account sessions run as: the bridge's own, so a session
+// gets exactly the rights the bridge has.
+func Resolve() (*Account, error) {
+	u, err := user.Current()
 	if err != nil {
 		return nil, err
 	}
-	return lookup(name, false)
+	return lookup(u.Username)
 }
 
-// Release lets go of what the account holds: nothing on Unix.
-func (a *Account) Release() {}
-
-func lookup(name string, system bool) (*Account, error) {
+func lookup(name string) (*Account, error) {
 	u, err := user.Lookup(name)
 	if err != nil {
 		return nil, fmt.Errorf("the account %q: %w", name, err)
 	}
 	uid, _ := strconv.ParseUint(u.Uid, 10, 32)
 	gid, _ := strconv.ParseUint(u.Gid, 10, 32)
-	a := &Account{Name: u.Username, Home: u.HomeDir, Shell: loginShell(u.Username), System: system || uid == 0, UID: uint32(uid), GID: uint32(gid)}
+	a := &Account{Name: u.Username, Home: u.HomeDir, Shell: loginShell(u.Username), System: uid == 0, UID: uint32(uid), GID: uint32(gid)}
 	ids, _ := u.GroupIds()
 	a.Groups = platform.Groups(a.GID, ids)
-	a.switchTo = os.Geteuid() == 0 && uint32(os.Geteuid()) != a.UID
 	if a.Home == "" {
 		a.Home = "/"
 	}
@@ -119,14 +104,10 @@ func (a *Account) inGroup(gid uint32) bool {
 	return false
 }
 
-// sysProcAttr switches to the account when the bridge may; group: the command
-// leads a process group of its own, so ending it ends what it started.
+// sysProcAttr: group, the command leads a process group of its own, so ending
+// it ends what it started.
 func (a *Account) sysProcAttr(group bool) *syscall.SysProcAttr {
-	attr := &syscall.SysProcAttr{Setpgid: group}
-	if a.switchTo {
-		attr.Credential = &syscall.Credential{Uid: a.UID, Gid: a.GID, Groups: a.Groups}
-	}
-	return attr
+	return &syscall.SysProcAttr{Setpgid: group}
 }
 
 // shellArgs starts the account's shell as a login shell.

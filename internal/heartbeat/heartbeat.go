@@ -24,6 +24,7 @@ import (
 	"bridge/internal/pair"
 	"bridge/internal/platform"
 	"bridge/internal/selfupdate"
+	"bridge/internal/terminal"
 	"bridge/internal/tlsx"
 	"bridge/internal/watch"
 )
@@ -193,7 +194,8 @@ type beat struct {
 	Capabilities []string                `json:"capabilities"`
 	// How the update in progress, or the last one that failed, stands.
 	Update *selfupdate.Status `json:"update,omitempty"`
-	// Who terminals and commands run as here, and whether its screen says when one starts.
+	// Whether terminals and commands run as the administrator here (the bridge's
+	// own account), and whether its screen says when one starts.
 	RunAs          config.RunAs `json:"run_as"`
 	SessionNotices bool         `json:"session_notices"`
 	// FullDiskAccess is macOS's: without it the shells and file tools the
@@ -251,7 +253,7 @@ func Body(cfg config.Config) any {
 		Features:              live.ComputerFeatures(),
 		Paused:                live.RemotePaused,
 		Capabilities:          config.Capabilities(),
-		RunAs:                 live.SessionsRunAs(),
+		RunAs:                 terminal.RunsAs(),
 		SessionNotices:        live.SessionNotices(),
 		LogSources:            live.ListedLogSources(),
 		FullDiskAccess:        platform.FullDiskAccess(),

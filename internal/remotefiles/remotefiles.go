@@ -1,7 +1,7 @@
 // Package remotefiles carries out the file operations ViaVeritas asks for
 // (protocol.FilesRequest) and the file's side of a transfer. It runs inside the
-// helper process the bridge starts as the account the computer chose for its
-// sessions (config.RunAs), so it never reaches more than that account may.
+// helper process the bridge starts as its own account, so it never reaches
+// more than the bridge may.
 //
 // Paths are absolute and cleaned; no operation follows a symbolic link, and a
 // write goes to a temporary file in the same folder renamed over the old one,

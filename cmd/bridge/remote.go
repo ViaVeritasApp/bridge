@@ -163,28 +163,6 @@ func runSessionsList(_ *cobra.Command, _ []string) error {
 	return nil
 }
 
-func runSessionsRunAs(_ *cobra.Command, args []string) error {
-	if err := platform.Require("choosing who terminals and commands run as"); err != nil {
-		return err
-	}
-	runAs := config.RunAs(strings.ToLower(strings.TrimSpace(args[0])))
-	if !runAs.Known() {
-		return fmt.Errorf("choose %s (the person signed in at this computer) or %s (its administrator)", config.RunAsUser, config.RunAsSystem)
-	}
-	if _, err := config.Update(func(c *config.Config) error {
-		c.RunAs = runAs
-		return nil
-	}); err != nil {
-		return err
-	}
-	if runAs == config.RunAsSystem {
-		logx.Ok("bridge", "terminals and commands from ViaVeritas run as this computer's administrator")
-	} else {
-		logx.Ok("bridge", "terminals and commands from ViaVeritas run as the person signed in at this computer, and wait for someone to be")
-	}
-	return nil
-}
-
 func runSessionsNotices(_ *cobra.Command, args []string) error {
 	if err := platform.Require("choosing whether the screen says when ViaVeritas opens something"); err != nil {
 		return err

@@ -55,10 +55,6 @@ type Config struct {
 	PortalFeatures map[Feature]bool `json:"portal_features,omitempty"`
 	// RemotePaused holds every remote feature (Feature.Remote), whatever the switches say.
 	RemotePaused bool `json:"remote_paused,omitempty"`
-	// RunAs is who a terminal or a command from ViaVeritas runs as: the person
-	// signed in at this computer ("user", the default) or its administrator
-	// ("system": root, or SYSTEM on Windows). Read via SessionsRunAs.
-	RunAs RunAs `json:"run_as,omitempty"`
 	// HideSessionNotices stops the notice on this computer's screen when
 	// ViaVeritas opens a terminal or runs a command. Read via SessionNotices.
 	HideSessionNotices bool `json:"hide_session_notices,omitempty"`

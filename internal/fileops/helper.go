@@ -46,8 +46,7 @@ type helperRequest struct {
 }
 
 // passedEnv is what of the bridge's environment the helper is given, through
-// its request rather than its environment, so Windows can still build the
-// signed-in person's own.
+// its request: the helper starts with a clean environment on macOS and Linux.
 var passedEnv = []string{
 	"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy",
 	"SSL_CERT_FILE", "SSL_CERT_DIR",

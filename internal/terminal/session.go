@@ -51,7 +51,7 @@ func configOf() config.Config {
 
 // Register offers terminals ("terminal") and commands ("exec"), and an AI
 // session's shell and commands (streams.KindAIShell, KindAIExec), on reg; cfg
-// is where it reads who they run as and whether the screen says so.
+// is where it reads whether the screen says so.
 func Register(reg *streams.Registry, cfg func() config.Config) {
 	configSource.Store(&cfg)
 	reg.HandleChecked("terminal", config.FeatureTerminal, MaxTerminals, checkTerminal, Terminal)
@@ -70,14 +70,11 @@ type commandParams struct {
 	TimeoutSeconds int    `json:"timeout_seconds"`
 }
 
-// checkAccount refuses a session before it opens when there is nobody to run it as.
+// checkAccount refuses a session before it opens when the system can't say
+// which account the bridge runs as.
 func checkAccount(streams.Open) error {
-	a, err := Resolve(configOf().SessionsRunAs())
-	if err != nil {
-		return err
-	}
-	a.Release()
-	return nil
+	_, err := Resolve()
+	return err
 }
 
 func checkTerminal(o streams.Open) error {
@@ -116,8 +113,7 @@ func Terminal(s *streams.Stream) error {
 	})
 }
 
-// checkEvery is how often an open shell looks at its idle clock and at who
-// sessions run as.
+// checkEvery is how often an open shell looks at its idle clock.
 var checkEvery = 30 * time.Second
 
 // shell is how one shell session runs: a member's terminal, or an AI session's.
@@ -147,11 +143,10 @@ type shell struct {
 // one of sh's limits ends it.
 func runShell(s *streams.Stream, sh shell) error {
 	cfg := configOf()
-	acct, err := resolve(cfg.SessionsRunAs())
+	acct, err := resolve()
 	if err != nil {
 		return err
 	}
-	defer acct.Release()
 	Inform(s, acct.Label(), acct.System)
 
 	pt, err := pty.New()
@@ -277,11 +272,6 @@ func runShell(s *streams.Stream, sh shell) error {
 		case d := <-sh.extend:
 			longest.Reset(d)
 		case <-tick.C:
-			if configOf().SessionsRunAs() != cfg.SessionsRunAs() {
-				stopProcess(cmd.Process)
-				s.Close(streams.CodeEnded, "this computer changed the account sessions run as")
-				return nil
-			}
 			if time.Since(time.Unix(0, last.Load())) >= sh.idle {
 				stopProcess(cmd.Process)
 				s.Close(streams.CodeIdle, sh.idleMessage)
@@ -311,11 +301,10 @@ func Exec(s *streams.Stream) error {
 // with its exit code), ViaVeritas closes it, or timeout (CodeTimeout).
 func runCommand(s *streams.Stream, command string, timeout time.Duration, started func(cfg config.Config, acct *Account)) error {
 	cfg := configOf()
-	acct, err := resolve(cfg.SessionsRunAs())
+	acct, err := resolve()
 	if err != nil {
 		return err
 	}
-	defer acct.Release()
 	Inform(s, acct.Label(), acct.System)
 
 	ctx, cancel := context.WithTimeout(s.Context(), timeout)
@@ -378,18 +367,6 @@ func Inform(s *streams.Stream, runAs string, system bool) {
 		logx.Warn("remote", "stream %s: macOS keeps it out of Desktop, Documents, Downloads, iCloud Drive and other disks until %s has Full Disk Access (System Settings › Privacy & Security › Full Disk Access)", s.ID, config.InstalledBinary())
 	}
 	s.Info(info)
-}
-
-// EndSessions ends every terminal and command, an AI session's too, and every
-// file browser with its transfers: each runs as the account it started as,
-// and the computer changed who sessions run as.
-func EndSessions(reg *streams.Registry) {
-	for _, st := range reg.List() {
-		switch st.Kind {
-		case "terminal", "exec", streams.KindAIShell, streams.KindAIExec, streams.KindFiles, streams.KindFileGet, streams.KindFilePut:
-			reg.End(st.ID, streams.CodeEnded, "this computer changed the account sessions run as")
-		}
-	}
 }
 
 func clamp(v, lo, hi, fallback int) int {

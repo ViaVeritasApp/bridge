@@ -140,7 +140,7 @@ func TestTerminalRunsAShell(t *testing.T) {
 		t.Fatalf("open: %+v", a)
 	}
 	info := sock.await(t, "stream_info", "t1", 5*time.Second)
-	acct, _ := Resolve(config.RunAsUser)
+	acct, _ := Resolve()
 	if info["run_as"] != acct.Label() {
 		t.Errorf("runs as %v, want %s", info["run_as"], acct.Label())
 	}
@@ -244,23 +244,6 @@ func TestTheLogNeverHoldsACommand(t *testing.T) {
 	}
 }
 
-func TestEndSessionsEndsTerminalsAndCommands(t *testing.T) {
-	reg, sock := setup(t)
-	if a := open(t, reg, "t30", "terminal", nil); !a.OK {
-		t.Fatalf("open: %+v", a)
-	}
-	if a := open(t, reg, "c30", "exec", map[string]any{"command": "sleep 30"}); !a.OK {
-		t.Fatalf("open: %+v", a)
-	}
-	sock.await(t, "stream_info", "t30", 5*time.Second)
-	EndSessions(reg)
-	for _, id := range []string{"t30", "c30"} {
-		if closed := sock.await(t, "stream_close", id, 5*time.Second); closed["code"] != streams.CodeEnded {
-			t.Errorf("%s closed with %v", id, closed)
-		}
-	}
-}
-
 // A system session's PATH holds no folder another account may change.
 func TestSystemPathLeavesOutOthersFolders(t *testing.T) {
 	mine := t.TempDir()
@@ -332,8 +315,8 @@ func TestPersonPathTakesTheirGroupsFolder(t *testing.T) {
 // did nothing on this computer.
 func TestWhatNeverStartedIsNeverAnnounced(t *testing.T) {
 	reg, sock := setupNotices(t, true)
-	resolve = func(runAs config.RunAs) (*Account, error) {
-		a, err := Resolve(runAs)
+	resolve = func() (*Account, error) {
+		a, err := Resolve()
 		if err == nil {
 			a.Shell = t.TempDir() + "/no-such-shell"
 		}
